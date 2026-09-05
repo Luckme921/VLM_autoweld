@@ -27,3 +27,8 @@ runs/
 
 # 但允许专门准备的小型Git回归样本
 !test_data/**/*.ply
+
+# 本地开发配置
+AGENTS.md
+.agents/
+.codex/

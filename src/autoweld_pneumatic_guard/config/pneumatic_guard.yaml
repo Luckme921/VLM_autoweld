@@ -1,0 +1,9 @@
+pneumatic_guard_node:
+  ros__parameters:
+    # 已在本机确认该链接指向 ../../ttyUSB0。
+    port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+    baud_rate: 9600
+    response_timeout_ms: 500
+
+    # 安全默认值。true：不访问串口；false：服务调用会驱动真实硬件。
+    dry_run: true
