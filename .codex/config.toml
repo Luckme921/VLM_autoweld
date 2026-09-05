@@ -1,0 +1,16 @@
+# AutoWeld 项目 Codex 配置
+
+# 如果某个操作需要突破当前权限，先询问用户
+approval_policy = "on-request"
+
+# 默认只允许修改当前项目目录
+sandbox_mode = "workspace-write"
+
+# 机器人和点云算法问题需要认真分析
+model_reasoning_effort = "high"
+
+[sandbox_workspace_write]
+
+# 默认不允许shell自由访问公网
+# git push等操作需要时再申请权限
+network_access = false
