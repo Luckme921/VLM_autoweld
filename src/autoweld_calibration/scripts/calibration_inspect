@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Inspect verified calibration math offline; never connects to hardware."""
+
+import argparse
+from pathlib import Path
+import sys
+
+from ament_index_python.packages import get_package_share_directory
+from autoweld_calibration.tcp import load_calibration, tcp_transform
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="YAML path; defaults to installed copy")
+    args = parser.parse_args()
+    path = args.config or Path(get_package_share_directory("autoweld_calibration")) / "config/calibration.yaml"
+    try:
+        config = load_calibration(path)
+        transform = tcp_transform(config)
+        print(f"config: {path.resolve()}")
+        print("physical flange: controller Tool0; MoveIt nominal flange: Link6")
+        print("model alignment: nominal only (controller/model FK differs by pose)")
+        print("Tool2 convention: fixed-axis XYZ Euler degrees, R=Rz*Ry*Rx; NOT rotation vector")
+        for key in ("translation_m", "rotation_matrix", "quaternion_xyzw", "urdf_rpy_rad", "homogeneous_matrix"):
+            print(f"{key}: {transform[key]}")
+        print(f"hand_eye: {config['hand_eye']['status']}; payload: {config['payload']['status']}")
+    except (OSError, ValueError, KeyError) as error:
+        print(f"calibration error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

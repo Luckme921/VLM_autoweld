@@ -15,6 +15,7 @@ __pycache__/
 
 # 临时文件
 *.tmp
+*.backup-*
 *.log
 
 # 大型运行数据

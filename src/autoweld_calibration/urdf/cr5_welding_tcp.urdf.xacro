@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<robot name="cr5_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- Values are supplied only by calibration.yaml through tcp.xacro_mappings(). -->
+  <xacro:arg name="tcp_parent" default=""/>
+  <xacro:arg name="tcp_child" default=""/>
+  <xacro:arg name="tcp_xyz" default=""/>
+  <xacro:arg name="tcp_rpy" default=""/>
+  <xacro:include filename="$(find cr5_moveit)/config/cr5_robot.urdf.xacro"/>
+  <link name="$(arg tcp_child)"/>
+  <joint name="welding_tcp_fixed" type="fixed">
+    <parent link="$(arg tcp_parent)"/>
+    <child link="$(arg tcp_child)"/>
+    <origin xyz="$(arg tcp_xyz)" rpy="$(arg tcp_rpy)"/>
+  </joint>
+</robot>

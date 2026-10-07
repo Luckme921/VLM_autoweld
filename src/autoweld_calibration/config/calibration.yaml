@@ -1,0 +1,42 @@
+# 唯一人工维护的标定数据源。install/ 下的副本由 colcon build 生成，不要手工编辑。
+schema_version: 1
+
+frames:
+  robot_base: base_link
+  moveit_tip: Link6
+  physical_flange: Tool0  # 控制器 frame；不属于当前 URDF
+  model_flange_alignment: nominal  # Link6 为名义法兰；非精确的 Tool0 固定变换
+  welding_tcp: welding_tcp
+  camera: camera
+
+welding_tcp:
+  status: measured_raw
+  source: DobotStudio Pro six-point TCP calibration
+  calibration_date: null  # 实际标定日期尚未记录
+  vendor_tool_index: 2
+  vendor_tool_name: tcp_scut
+  vendor_translation_mm: [-5.054845, 1.870853, 432.693603]
+  vendor_rx_ry_rz_deg: [-51.630198, 2.663830, 0.154094]
+  vendor_orientation_convention: fixed_xyz_euler_deg  # R=Rz(Rz)*Ry(Ry)*Rx(Rx)
+  vendor_reference_frame: Tool0
+  verification: GetPose/PositiveKin Tool0-to-Tool2 comparison at three joint configurations
+  fitting_error_value: 0.815126948
+  fitting_error_unit: null
+
+hand_eye:
+  status: TBD
+  mounting: eye_in_hand
+  robot_pose_input: T_base_Tool0  # 实机标定采用控制器法兰 Pose，不用 URDF FK 替代
+  robot_pose_convention_status: TBD  # GetPose 与实时反馈/插件假设存在矛盾，手眼链路待核实
+  desired_transform: T_flange_camera
+  sdk_output_direction: TBD  # 2.6.0 header/sample 未说明 Eye-In-Hand 的 T_A_B 方向；需独立验证
+  calibration_date: null
+  result: null
+
+payload:
+  status: estimated
+  source: DobotStudio Pro current approximate setting
+  calibration_date: null
+  mass_kg: 4.0
+  center_of_mass_mm: [0.0, -15.0, 12.0]
+  center_of_mass_reference_frame: null  # 控制器负载参考系待确认

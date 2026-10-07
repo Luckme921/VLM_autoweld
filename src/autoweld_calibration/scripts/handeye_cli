@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Hand-eye ledger; only record-live-pose connects to DOBOT for a read-only GetPose."""
+
+import argparse
+from pathlib import Path
+import sys
+
+import yaml
+
+from autoweld_calibration.hand_eye import (
+    BOARD_MODELS, add_sample, audit_pose_conventions, create_session, make_candidate,
+    promote, verify, _write_new,
+)
+from autoweld_calibration.tcp import load_calibration, tcp_transform
+
+
+def floats(text, count):
+    try:
+        values = [float(part.strip()) for part in text.strip("{}[] ").split(",")]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("values must be comma-separated numbers") from error
+    if len(values) != count:
+        raise argparse.ArgumentTypeError(f"expected {count} comma-separated numbers")
+    return values
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    create = commands.add_parser("create", help="create an empty Eye-In-Hand session")
+    create.add_argument("--session", type=Path, required=True)
+    create.add_argument("--id", required=True)
+    create.add_argument("--board", choices=sorted(BOARD_MODELS), required=True)
+    create.add_argument("--pose-convention", choices=("unverified", "fixed_xyz_euler_deg", "rotation_vector_deg"), default="unverified")
+    create.add_argument("--convention-evidence", help="required when selecting a verified convention")
+    create.add_argument("--camera-serial")
+    create.add_argument("--camera-firmware")
+    create.add_argument("--user-set")
+    create.add_argument("--camera-profile")
+    sample = commands.add_parser("record", help="record an externally obtained Tool0 pose and SDK observation")
+    sample.add_argument("--session", type=Path, required=True)
+    sample.add_argument("--pose", required=True, help="GetPose(user=0,tool=0): X,Y,Z mm,Rx,Ry,Rz deg")
+    sample.add_argument("--phase", choices=("calibration", "validation"), required=True)
+    sample.add_argument("--detection", choices=("success", "failure"), required=True)
+    sample.add_argument("--evidence", required=True, help="actual SDK log/image reference; never guessed")
+    sample.add_argument("--point-camera-mm", help="same fixed board corner X,Y,Z in camera mm")
+    sample.add_argument("--feature-image", help="path to the actual recognition image")
+    live = commands.add_parser("record-live-pose", help="read GetPose(user=0,tool=0), then record externally obtained SDK result; no motion")
+    live.add_argument("--session", type=Path, required=True)
+    live.add_argument("--phase", choices=("calibration", "validation"), required=True)
+    live.add_argument("--detection", choices=("success", "failure"), required=True)
+    live.add_argument("--evidence", required=True)
+    live.add_argument("--point-camera-mm")
+    live.add_argument("--feature-image")
+    audit = commands.add_parser("audit-convention", help="offline Tool0/Tool2 GetPose convention comparison")
+    audit.add_argument("--tool0", required=True, help="six GetPose(user=0,tool=0) values")
+    audit.add_argument("--tool2", required=True, help="six GetPose(user=0,tool=2) values at same frozen pose")
+    audit.add_argument("--config", type=Path, required=True, help="calibration.yaml with measured Tool2 transform")
+    candidate = commands.add_parser("candidate", help="stage SDK output, direction unknown")
+    candidate.add_argument("--session", type=Path, required=True)
+    candidate.add_argument("--output", type=Path, required=True)
+    source = candidate.add_mutually_exclusive_group(required=True)
+    source.add_argument("--sdk-result", help="x,y,z in m,qW,qX,qY,qZ")
+    source.add_argument("--sdk-json", type=Path, help="candidate_raw.json from handeye_sdk_capture")
+    check = commands.add_parser("verify", help="compare both SDK output directions on held-out points")
+    check.add_argument("--session", type=Path, required=True)
+    check.add_argument("--candidate", type=Path, required=True)
+    check.add_argument("--output", type=Path, required=True)
+    accept = commands.add_parser("promote", help="explicitly accept a validated candidate into hand_eye only")
+    for argument in (accept,):
+        argument.add_argument("--session", type=Path, required=True)
+        argument.add_argument("--candidate", type=Path, required=True)
+        argument.add_argument("--report", type=Path, required=True)
+        argument.add_argument("--config", type=Path, required=True)
+    accept.add_argument("--direction", choices=("flange_camera", "camera_flange"), required=True)
+    accept.add_argument("--confirm", required=True, help="must be ACCEPT_HAND_EYE")
+    accept.add_argument("--max-rms-m", type=float, default=0.005)
+    accept.add_argument("--replace-existing", action="store_true", help="requires ACCEPT_REPLACE_HAND_EYE")
+    args = parser.parse_args()
+    try:
+        if args.command == "create":
+            create_session(args.session, args.board, args.id, args.pose_convention, args.convention_evidence,
+                           args.camera_serial, args.camera_firmware, args.user_set, args.camera_profile)
+            print(f"created {args.session}")
+        elif args.command == "record":
+            point = floats(args.point_camera_mm, 3) if args.point_camera_mm else None
+            result = add_sample(args.session, floats(args.pose, 6), args.detection, args.phase,
+                                args.evidence, point, args.feature_image)
+            print(f"recorded sample {result['index']}; SDK detection is externally reported, not performed here")
+        elif args.command == "record-live-pose":
+            from autoweld_calibration.ros_pose import get_tool0_pose
+            raw_pose = get_tool0_pose()
+            point = floats(args.point_camera_mm, 3) if args.point_camera_mm else None
+            result = add_sample(args.session, raw_pose, args.detection, args.phase,
+                                args.evidence, point, args.feature_image)
+            print(f"recorded sample {result['index']} from GetPose(user=0,tool=0); no motion or SDK detection performed")
+        elif args.command == "audit-convention":
+            known = tcp_transform(load_calibration(args.config))["homogeneous_matrix"]
+            print(yaml.safe_dump(audit_pose_conventions(floats(args.tool0, 6), floats(args.tool2, 6), known),
+                                 sort_keys=False, allow_unicode=True))
+        elif args.command == "candidate":
+            if args.sdk_json:
+                raw = yaml.safe_load(args.sdk_json.read_text(encoding="utf-8"))
+                values = raw["raw_sdk_xyz_m_qw_qx_qy_qz"]
+            else:
+                values = floats(args.sdk_result, 7)
+            make_candidate(args.output, args.session, values)
+            print(f"staged {args.output}; SDK direction remains unknown")
+        elif args.command == "verify":
+            report = verify(args.session, args.candidate)
+            _write_new(args.output, report)
+            print(yaml.safe_dump(report, sort_keys=False, allow_unicode=True))
+        elif args.command == "promote":
+            backup = promote(args.config, args.session, args.candidate, args.report, args.direction,
+                             args.confirm, args.max_rms_m, args.replace_existing)
+            print(f"hand_eye updated; backup: {backup}")
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+        print(f"handeye error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

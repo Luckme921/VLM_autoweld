@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.8)
+project(autoweld_calibration)
+
+find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(dobot_msgs_v4 REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS imgcodecs)
+find_package(yaml-cpp REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MECHEYEAPI REQUIRED IMPORTED_TARGET MechEyeApi>=2.6.0)
+
+ament_python_install_package(${PROJECT_NAME} PACKAGE_DIR python/${PROJECT_NAME})
+
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY urdf launch DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS scripts/calibration_inspect scripts/handeye_cli DESTINATION lib/${PROJECT_NAME})
+add_executable(handeye_sdk_capture src/handeye_sdk_capture.cpp)
+target_compile_features(handeye_sdk_capture PRIVATE cxx_std_17)
+ament_target_dependencies(handeye_sdk_capture rclcpp dobot_msgs_v4)
+target_link_libraries(handeye_sdk_capture PkgConfig::MECHEYEAPI yaml-cpp ${OpenCV_LIBS})
+install(TARGETS handeye_sdk_capture DESTINATION lib/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_tcp test/test_tcp.py)
+  ament_add_pytest_test(test_hand_eye test/test_hand_eye.py)
+  add_test(NAME handeye_sdk_selftest COMMAND $<TARGET_FILE:handeye_sdk_capture> --self-test)
+endif()
+
+ament_package()
