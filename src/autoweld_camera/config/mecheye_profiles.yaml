@@ -1,0 +1,39 @@
+schema_version: 1
+camera:
+  model: Mech-Eye Welding
+  serial: WDM3525BA510C045
+  ip: 192.168.5.6
+profiles:
+  handeye:
+    device_user_set: calib
+    scan_2d:
+      exposure_mode: Timed
+      exposure_time_ms: 900.0
+    scan_3d:
+      gain_db: null
+    point_cloud:
+      surface_smoothing: null
+    status:
+      exposure_time_status: provisional
+      validated_for_cgb020_detection: true
+      note: 2026-10-07 current lighting; minimum stable exposure not yet measured
+  welding_scan:
+    device_user_set: null
+    scan_2d:
+      exposure_mode: null
+      exposure_time_ms: null
+    scan_3d:
+      gain_db: null
+    point_cloud:
+      surface_smoothing: null
+    status: TBD
+  debug:
+    device_user_set: null
+    scan_2d:
+      exposure_mode: null
+      exposure_time_ms: null
+    scan_3d:
+      gain_db: null
+    point_cloud:
+      surface_smoothing: null
+    status: unconfigured

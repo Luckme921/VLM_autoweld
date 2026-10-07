@@ -1,3 +1,5 @@
+codex resume
+# 当前手眼阶段暂停机器人运动；下列真机使能/气动命令仅供另行授权的现场测试使用。
 # ============================================================
 # 1. 气动相机保护壳节点
 # ============================================================
@@ -18,18 +20,30 @@ ros2 service call /pneumatic_guard_node/set_open std_srvs/srv/SetBool "{data: fa
 # 成功时节点会分别收到 A0 01 01 A2 或 A0 01 00 A1。
 
 # ============================================================
-# 2. DOBOT CR5A 官方驱动（只连接并读取状态，不使能、不运动）
+# 2. DOBOT CR5A 官方驱动
 # ============================================================
 
 # 终端A：连接 192.168.5.1 的 CR5A 控制柜
 ros2 launch dobot_bringup_v4 dobot_bringup_ros2.launch.py
 
-# 终端B：查看连接/使能状态和当前关节状态
-ros2 topic echo --once /dobot_msgs_v4/msg/RobotStatus
-ros2 topic echo --once /joint_states
+# 以下控制权和使能命令属于真实硬件操作，仅在现场得到用户当次明确许可后执行。
+#然后终端 2 先执行 获取控制权：正常应该类似：res: 0
+ros2 service call /dobot_bringup_ros2/srv/RequestControl \
+  dobot_msgs_v4/srv/RequestControl "{}"
+
+#然后终端 2再执行 机器人使能：正常同样应看到：res: 0
+ros2 service call /dobot_bringup_ros2/srv/EnableRobot \
+  dobot_msgs_v4/srv/EnableRobot "{}"
+
+#最后终端 2再启动 MoveIt：
+ros2 launch dobot_moveit dobot_moveit.launch.py
+
+#关闭机械臂势能
+ros2 service call /dobot_bringup_ros2/srv/DisableRobot \
+  dobot_msgs_v4/srv/DisableRobot "{}"
 
 # 说明：当前环境已配置 IP_address=192.168.5.1、DOBOT_TYPE=cr5。
-# bringup 只建立 TCP 连接和发布状态；不要调用 RequestControl、EnableRobot 或运动服务。
+# 本节是真机操作命令；离线标定和 MoveIt 模型检查请直接使用第 4 节。
 
 # ============================================================
 # 3. Mech-Mind 官方相机节点（当前厂商接口手工测试）
@@ -51,3 +65,33 @@ ls -lh /home/luck/pointdata/textured_point_cloud.ply
 
 # 说明：服务回复 error_code=0 才表示采集成功。当前厂商源码固定覆盖上述 PLY，
 # 尚未实现正式系统要求的 task_id、.tmp 校验和原子重命名，只用于下一步单节点测试。
+
+# ============================================================
+# 4. 标定配置离线检查（不连接设备）
+# ============================================================
+ros2 run autoweld_calibration calibration_inspect
+
+# 说明：读取构建后安装的 calibration.yaml，显示 Tool 2 转换结果、payload 和手眼状态。
+# 修改 src/autoweld_calibration/config/calibration.yaml 后先重新构建该包。
+# Tool2 先前对照支持固定轴 XYZ；手眼 GetPose 姿态约定正在复核，不可直接晋升候选外参。
+
+# 离线 MoveIt/RViz：不启动 DOBOT 驱动或真实控制器；关闭图形界面可用 use_rviz:=false。
+# RViz 用于查看模型；此安全离线模式关闭 Move/Execute action，规划服务仍可用。
+ros2 launch autoweld_calibration offline_moveit.launch.py
+
+# ============================================================
+# 5. 手眼记录与离线验证工具
+# ============================================================
+ros2 run autoweld_calibration handeye_cli --help
+
+# 说明：默认离线；仅 record-live-pose 会读取 GetPose(user=0,tool=0)，不会运动。
+# SDK 自动采集尚未接入；完整步骤和安全条件见 src/autoweld_calibration/HAND_EYE.md。
+
+# ============================================================
+# 6. 相机参数 profile（默认只离线预览，不连接设备）
+# ============================================================
+ros2 run autoweld_camera camera_profile_apply --profile handeye
+
+# 说明：加 --apply 才会经官方 Mech-Eye ROS2 服务改变运行时参数；
+# 只有再加 --save-to-device 才会持久化设备 UserSet。900 ms 仍是 provisional。
+# 实际调用前需确认相机和官方节点在线，且现场允许修改运行参数。

@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Preview or explicitly apply a runtime Mech-Eye profile; never captures images."""
+
+import argparse
+from pathlib import Path
+import sys
+import yaml
+from ament_index_python.packages import get_package_share_directory
+from autoweld_camera.profiles import apply_profile, load_profile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--config", type=Path, default=Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml")
+    parser.add_argument("--apply", action="store_true", help="connect to vendor ROS2 node and change runtime settings")
+    parser.add_argument("--save-to-device", action="store_true", help="persist settings; requires --apply")
+    args = parser.parse_args()
+    try:
+        profile = load_profile(args.config, args.profile)
+        if args.save_to_device and not args.apply:
+            raise ValueError("--save-to-device requires --apply")
+        if not args.apply:
+            print("DRY RUN: no ROS2 service called; current device values unknown")
+            print(yaml.safe_dump(profile, sort_keys=False, allow_unicode=True))
+            return 0
+        if not profile["parameters"]:
+            raise ValueError(f"profile {args.profile} has no configured parameters; nothing can be verified/applied")
+        from autoweld_camera.ros_backend import RosBackend
+        backend = RosBackend()
+        try:
+            result = apply_profile(profile, backend, args.save_to_device)
+        finally:
+            backend.close()
+        print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True))
+        return 0
+    except (OSError, ValueError, RuntimeError, TimeoutError, yaml.YAMLError) as error:
+        print(f"camera profile error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
