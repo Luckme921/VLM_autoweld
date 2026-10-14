@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Read Tool0 before/after one Mech-Eye capture; never moves the robot."""
+
+import argparse
+from datetime import datetime, timezone
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+import yaml
+
+from autoweld_calibration.hand_eye import dobot_pose
+from autoweld_calibration.ros_pose import get_tool0_pose
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def stationarity(before, after):
+    first = dobot_pose(before, "fixed_xyz_euler_deg")
+    second = dobot_pose(after, "fixed_xyz_euler_deg")
+    translation_mm = 1000.0 * math.dist([row[3] for row in first[:3]],
+                                        [row[3] for row in second[:3]])
+    trace = sum(first[k][i] * second[k][i] for k in range(3) for i in range(3))
+    rotation_deg = math.degrees(math.acos(max(-1.0, min(1.0, (trace - 1.0) / 2.0))))
+    return {"translation_difference_mm": translation_mm,
+            "rotation_difference_deg": rotation_deg,
+            "status": "consistent_with_static_robot" if translation_mm <= 0.1 and rotation_deg <= 0.02
+            else "robot_pose_changed_do_not_validate"}
+
+
+def save_manifest(directory, result):
+    temporary = directory / "validation.yaml.tmp"
+    with temporary.open("x", encoding="utf-8") as stream:
+        yaml.safe_dump(result, stream, sort_keys=False, allow_unicode=True)
+    os.replace(temporary, directory / "validation.yaml")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-root", type=Path, default=Path.home() / "pointdata/calibration")
+    parser.add_argument("--camera-config", type=Path,
+                        default=Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml")
+    parser.add_argument("--runtime-exposure-ms", type=float,
+                        help="explicit runtime-only change to the value in the handeye profile")
+    parser.add_argument("--preview-2d", action="store_true",
+                        help="capture only a 2D preflight image; do not capture depth or PLY")
+    args = parser.parse_args()
+    if not args.output_root.is_absolute() or not args.output_root.is_dir():
+        parser.error("output root must be an existing absolute directory")
+    if args.runtime_exposure_ms is not None and not math.isfinite(args.runtime_exposure_ms):
+        parser.error("invalid runtime exposure")
+
+    prefix = "preflight_" if args.preview_2d else "validation_"
+    directory = args.output_root / (prefix + datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+    binary = Path(get_package_prefix("autoweld_camera")) / "lib/autoweld_camera/camera_validation_once"
+    mode = "--preview-2d" if args.preview_2d else "--capture"
+    command = [str(binary), "--config", str(args.camera_config), mode, "--output-dir", str(directory / "camera")]
+    if args.runtime_exposure_ms is not None:
+        command += ["--runtime-exposure-ms", str(args.runtime_exposure_ms)]
+
+    before_time = utc_now()
+    before = get_tool0_pose()
+    directory.mkdir(exist_ok=False)
+    result = {
+        "schema_version": 1, "session": directory.name,
+        "robot_pose_source": "GetPose(user=0,tool=0)",
+        "robot_pose_convention": "fixed_xyz_euler_deg",
+        "robot_pose_before": {"timestamp_utc": before_time, "raw_xyz_mm_rx_ry_rz_deg": before,
+                              "T_base_Tool0": dobot_pose(before, "fixed_xyz_euler_deg"), "position_unit": "m"},
+        "hand_eye_candidate_status": "candidate_only",
+        "candidate_direction_status": "direction_unverified",
+        "capture_status": "started",
+        "validation_result": {"feature_status": "pending_2d_preflight" if args.preview_2d
+                              else "pending_offline_inspection", "base_consistency": None},
+    }
+    save_manifest(directory, result)
+    completed = subprocess.run(command, text=True, capture_output=True, timeout=90, check=False)
+    after_time = utc_now()
+    after = get_tool0_pose()
+    result["robot_pose_after"] = {"timestamp_utc": after_time, "raw_xyz_mm_rx_ry_rz_deg": after,
+                                  "T_base_Tool0": dobot_pose(after, "fixed_xyz_euler_deg"), "position_unit": "m"}
+    result["stationarity"] = stationarity(before, after)
+    result["capture_status"] = ("preview_2d_acquired" if args.preview_2d else "acquired") if completed.returncode == 0 else "failed"
+    result["capture_error"] = completed.stderr if completed.returncode != 0 else None
+    if completed.returncode != 0:
+        save_manifest(directory, result)
+        raise RuntimeError(f"camera capture failed (exit {completed.returncode}): {completed.stderr}")
+    snapshot_path = directory / "camera/camera_snapshot.yaml"
+    snapshot = yaml.safe_load(snapshot_path.read_text(encoding="utf-8"))
+    result.update({"camera_serial": snapshot["camera"]["serial"],
+                   "camera_parameters": str(snapshot_path),
+                   "capture_start_utc": snapshot["capture_start_utc"],
+                   "capture_end_utc": snapshot["capture_end_utc"],
+                   "files": snapshot["files"]})
+    save_manifest(directory, result)
+    print(f"captured and recorded: {directory}")
+    print(f"stationarity: {result['stationarity']}")
+    return 0 if result["stationarity"]["status"] == "consistent_with_static_robot" else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, TimeoutError, subprocess.TimeoutExpired, yaml.YAMLError) as error:
+        print(f"validation capture error: {error}", file=sys.stderr)
+        sys.exit(1)

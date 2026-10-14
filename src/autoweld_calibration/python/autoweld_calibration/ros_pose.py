@@ -1,6 +1,7 @@
 """Read-only DOBOT GetPose adapter. Never calls control or motion services."""
 
 import re
+import time
 
 
 def parse_robot_return(value):
@@ -26,14 +27,19 @@ def get_tool0_pose():
         request = GetPose.Request()
         request.user = 0
         request.tool = 0
-        future = client.call_async(request)
-        rclpy.spin_until_future_complete(node, future, timeout_sec=5.0)
-        if not future.done() or future.exception() is not None:
-            raise TimeoutError("DOBOT GetPose timed out")
-        response = future.result()
-        if response is None or response.res != 0:
-            raise RuntimeError(f"DOBOT GetPose failed: {response.res if response else 'no response'}")
-        return parse_robot_return(response.robot_return)
+        for attempt in range(3):
+            future = client.call_async(request)
+            rclpy.spin_until_future_complete(node, future, timeout_sec=5.0)
+            if not future.done() or future.exception() is not None:
+                raise TimeoutError("DOBOT GetPose timed out")
+            response = future.result()
+            if response is None or response.res != 0:
+                raise RuntimeError(f"DOBOT GetPose failed: {response.res if response else 'no response'}")
+            if response.robot_return.strip():
+                return parse_robot_return(response.robot_return)
+            if attempt < 2:
+                time.sleep(0.3)
+        raise RuntimeError("DOBOT GetPose returned an empty pose in three read-only attempts")
     finally:
         node.destroy_node()
         rclpy.shutdown()

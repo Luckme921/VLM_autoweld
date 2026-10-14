@@ -55,6 +55,26 @@ def test_synthetic_direction_and_safe_promotion(tmp_path):
         promote(config, session, candidate, report, "flange_camera", "ACCEPT_HAND_EYE")
 
 
+def test_synthetic_20_point_cross_pose_chain():
+    """A fixed 20-point board must stay fixed in Base through three Tool0 poses."""
+    flange_camera = matrix([0.10, -0.055, 0.175], [0.12, -0.08, 0.20, 0.969])
+    base_board = matrix([0.40, -0.10, 0.60], [0.03, 0.06, -0.04, 0.997])
+    board_points_m = [[(40*column + 20*(row % 2))/1000, 20*row/1000, 0]
+                      for row in range(5) for column in range(4)]
+    base_points = [multiply_point(base_board, point) for point in board_points_m]
+    poses = [
+        [400, -200, 500, -100, 2, -173],
+        [-80, -340, 520, -113, -3, -174],
+        [10, -290, 470, -91, 4, -170],
+    ]
+    for raw in poses:
+        base_camera = multiply(dobot_pose(raw, "fixed_xyz_euler_deg"), flange_camera)
+        camera_points = [multiply_point(inverse(base_camera), point) for point in base_points]
+        restored = [multiply_point(base_camera, point) for point in camera_points]
+        assert len(restored) == 20
+        assert max(math.dist(expected, actual) for expected, actual in zip(base_points, restored)) < 1e-12
+
+
 def test_stale_session_rejected(tmp_path):
     session = tmp_path / "session.yaml"
     candidate = tmp_path / "candidate.yaml"

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Operator-guided hand-eye entrypoint; never sends robot control/motion commands."""
+
+import argparse
+from datetime import datetime
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from autoweld_calibration.pose_library import import_session, list_references
+from autoweld_camera.profiles import load_profile, validate_capture_profile
+import yaml
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-root", type=Path, default=Path.home() / "pointdata/calibration")
+    parser.add_argument("--dry-run", action="store_true", help="validate setup without devices or files")
+    parser.add_argument("--list-poses", action="store_true", help="show reference poses without devices")
+    args = parser.parse_args()
+    try:
+        root = args.output_root.expanduser()
+        if not root.is_absolute():
+            raise ValueError("output root must be absolute")
+        root = root.resolve()
+        library = root / "pose_library"
+        if args.list_poses:
+            for reference in list_references(library):
+                print(reference["pose_id"], "joints_deg=", reference["actual_joint_angles_deg"],
+                      "Tool0=", reference["robot_raw_xyz_mm_rx_ry_rz_deg"],
+                      "image=", reference["reference_image"])
+            return 0
+        calibration = Path(get_package_share_directory("autoweld_calibration")) / "config/calibration.yaml"
+        profile = Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml"
+        hand_eye = yaml.safe_load(calibration.read_text(encoding="utf-8"))["hand_eye"]
+        if hand_eye.get("robot_pose_convention_status") != "verified_for_handeye" or \
+                hand_eye.get("robot_pose_convention") != "fixed_xyz_euler_deg":
+            raise ValueError("Tool0 GetPose convention gate is not verified")
+        validate_capture_profile(load_profile(profile, "handeye"))
+        session_id = "handeye_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
+        session = root / session_id
+        command = [str(Path(get_package_prefix("autoweld_calibration")) /
+                       "lib/autoweld_calibration/handeye_sdk_capture"),
+                   "--session-dir", str(session), "--profile-yaml", str(profile),
+                   "--calibration-yaml", str(calibration), "--convention", "fixed_xyz_euler_deg",
+                   "--confirm-convention", "CONVENTION_INDEPENDENTLY_VERIFIED"]
+        print("Session:", session)
+        print("Camera profile:", profile)
+        print("Historical poses are references only; no robot motion is sent.")
+        if args.dry_run:
+            print("DRY RUN: no devices connected and no files created")
+            return 0
+        root.mkdir(parents=True, exist_ok=True)
+        try:
+            result = subprocess.run(command, check=False)
+        finally:
+            session_file = session / "session.json"
+            if session_file.is_file():
+                imported = import_session(session_file, library)
+                print(f"Pose library: {len(imported)} new reference(s) imported; not calibration samples")
+        return result.returncode
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
+        print(f"handeye_manual: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

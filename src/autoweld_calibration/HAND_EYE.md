@@ -1,20 +1,24 @@
-# Eye-In-Hand 离线手眼工具
+# Eye-In-Hand 人工引导标定与离线验证
 
-`handeye_cli` 默认仅处理外部数据。只有显式 `record-live-pose` 子命令会调用 DOBOT **只读** `GetPose(user=0,tool=0)`。另有 `handeye_sdk_capture` C++ CLI，可在姿态约定独立确认、操作者明确输入确认标记后连接 SDK 相机和只读 DOBOT 服务；每按一次 Enter 才采一组，不使能或移动机器人。本轮仅编译、运行离线自测，没有运行 live 采样。目标结果是控制器物理 Tool0（法兰）到相机的 `T_flange_camera`，与焊枪 TCP 完全独立。
+`handeye_manual` 是人工引导入口。操作者用 MoveIt 自己移动并停稳机器人，每按一次 Enter，程序读取控制器 Tool0 Pose、GetAngle、RobotMode，监测 `/joint_states`，使用 SDK 拍原始 2D、预检 CGB-020，并调用 `addPoseAndDetect`。程序不请求控制权、不使能、不发送运动。当前仅编译和离线测试，**尚未真机运行此新入口**。`handeye_cli` 仍保留离线记录/验证能力；正式目标为独立于焊枪 TCP 的 `T_Tool0_camera`。
+
+离线检查：`ros2 run autoweld_calibration handeye_manual --dry-run`；只读查看历史姿态参考：`ros2 run autoweld_calibration handeye_manual --list-poses`。未来获当次许可并关闭其他相机连接程序后，运行 `ros2 run autoweld_calibration handeye_manual`。它自动创建 `~/pointdata/calibration/handeye_<timestamp>_<随机号>/`，不接受旧目录续跑。Enter 采样、`v` 查看本次记录、`k` 查看覆盖提示、`c` 加 `YES` 显式求解、`q` 退出。历史参考位于 `~/pointdata/calibration/pose_library/`，只保存关节角、Tool0、参考识别图等数据；它**不自动回放**，且旧板位置下的可见性和安全性不保证。
+
+每次采样有两个关节/法兰位姿检查，并在 SDK 调用期间通过本机 DOBOT 驱动约 10 Hz 的 `/joint_states` 连续监测。读数丢失或检测到运动时失败；有限采样频率仍不能证明绝对零运动。`testRecognition` 失败发生在 SDK 录入前，可重试；若 `addPoseAndDetect` 已调用后状态错误、图像缺失或运动，则保存诊断并终止本次会话，**不能从文件撤销或恢复 SDK 内部样本**。成功样本保存独立 `sample.json`、原始 2D（与 SDK add 为不同调用）、预检和 SDK 识别图、原始/矩阵 Tool0、实际关节角、前后状态及相机参数。有效样本至少 15，默认建议 20；`k` 仅提示近重复和旋转轴覆盖，不以单一阈值自动宣称质量合格。结果只写 `candidate.yaml`，保留方向/精度未验证状态，不修改 `calibration.yaml` 的 `hand_eye.result`。独立验证仍使用既有20圆点3D工具及至少5个未参与求解姿态。
 
 ## 已核对的接口
 
-- DOBOT ROS2 `GetPose` 服务为 `/dobot_bringup_ros2/srv/GetPose`，请求必须显式填 `user: 0, tool: 0`；`res == 0` 后才使用 `robot_return`。此前三姿态 Tool0→Tool2 只读交叉验证支持固定轴 XYZ 欧拉角，但原始完整序列未归档；DOBOT 实时反馈 `ToolVectorActual` 文档写旋转向量，MoveIt 插件也默认旋转向量。它们不是 `GetPose` 定义的直接证明。**手眼链路的 GetPose 姿态约定当前重新标记 TBD**，工具默认只保存原始六数、不生成四元数或矩阵；下一轮应以同姿态控制器 `GetPose` 和实时 `ActualQuaternion` 独立对照。不能以当前 Tool2 或 URDF `Link6` FK 替代控制器 Tool0。实际采样应确认机器人停稳，并保存查询时刻。
+- DOBOT ROS2 `GetPose` 服务为 `/dobot_bringup_ros2/srv/GetPose`，请求显式填 `user: 0, tool: 0` 且要求 `res == 0`。此前同姿态 Tool0/Tool2 与 GetAngle 刚体关系交叉验证支持 `GetPose` 的 fixed-axis XYZ Euler，`R=Rz*Ry*Rx`；此结论只用于 GetPose，不可机械套到实时反馈 `ToolVectorActual`。`calibration.yaml` 记录了已验证约定，live 工具直接转换为 SDK 的 mm + `qW,qX,qY,qZ`，不用 Tool2、焊枪 TCP 或 URDF Link6 FK 替代 Tool0。
 - 本机 Mech-Eye SDK 2.6.0 `HandEyeCalibration`：`initializeCalibration(camera, EyeInHand, boardModel)`；`addPoseAndDetect(camera, Transformation(x_mm,y_mm,z_mm,qW,qX,qY,qZ), image)`；成功后至少 15 个不同姿态；`calculateExtrinsics(camera, output)` 输出平移单位米。sample 支持 `rzyx/rzyz/rxyz/rzxz/sxyz`，但 SDK 本体输入是四元数，无需把 DOBOT 欧拉角字符串直接交给 SDK。
 - 2.6.0 header 和 sample 把输出变量叫 `cameraToBase`，却没有给 Eye-In-Hand 输出的明确 `T_A_B` 定义。通用官方说明只能确认这是相机与法兰之间的外参，不能证明此 API 返回方向。故本项目暂存原始七数，`sdk_output_direction: TBD`；通过独立验证判别直接/逆变换，不按变量名猜测。
 
 本机参考：`/opt/mech-mind/mech-eye-sdk/include/area_scan_3d_camera/HandEyeCalibration.h`、`samples/cpp/area_scan_3d_camera/Calibration/HandEyeCalibration/`、`~/dobot_ws/src/DOBOT_6Axis_ROS2_V4/dobot_msgs_v4/srv/GetPose.srv`。
 
-`handeye_sdk_capture` 要求新会话目录、profile YAML、统一 `calibration.yaml` 中的 `hand_eye.robot_pose_convention_status: verified_for_handeye` 及一致约定、以及 `CONVENTION_INDEPENDENTLY_VERIFIED` 确认标记；缺任一项不会连接。当前正式配置为 `TBD`，所以 live 采样被硬性阻止。它核对相机序列号、IP、UserSet 和运行时曝光，只读核对而**不自动改相机参数**。采样时先读 Tool0 Pose，直接转为 SDK 的 `qW,qX,qY,qZ`，调用 `addPoseAndDetect`，保存图像及 `session.json`；再读一次 Pose，若期间位姿变化超过阈值立即停止且不计算结果。成功不少于 15 组时才能按 `c` 求解，并只生成 `candidate_raw.json`，不写正式 `calibration.yaml`。SDK 内部状态不能从文件恢复，因此禁止用已有目录续跑。该程序的 C++ 数学和编译已离线检查，但相机/机器人交互尚未实机验证。
+底层 `handeye_sdk_capture` 仍要求新会话目录、YAML 路径和已验证姿态约定；`handeye_manual` 为它生成这些参数。它核对相机型号/序列号/IP，按同一 handeye profile 选择 UserSet、仅运行时应用并读回 2D 曝光及显式填写的可选 3D/投影/点云参数，**不调用设备永久保存 API**。`null` 参数不写设备。相机 SDK 锁与 AutoWeld 相机采集共用，但官方 Mech-Mind ROS2 节点不参加此锁，必须先关闭。SDK 2.6.0 头文件没有撤销单样本或从磁盘恢复内部求解状态的 API；`addPoseAndDetect` 开始后若只读查询、读回或图片保存抛错，本次会话标记为 tainted 并禁止求解，重启必须新建 session。此 live 路径尚未实机验证。
 
 2026-10-07 样本中，`[-94.6331, 1.0131, -177.1989]` 经官方 option 5 的计算恰好得到记录的 `[0.023067,-0.011975,0.735009,-0.677559]`。这**只证明 sample 执行了固定轴 XYZ 欧拉转换**，不证明 DOBOT `GetPose` 本来就使用该约定。下一轮不运动的核查：机器人停稳后紧接着取得 Tool0 与 Tool2 的 `GetPose`，使用 `handeye_cli audit-convention --tool0 ... --tool2 ... --config <calibration.yaml>` 比较两种解释与已标定 Tool0→Tool2 的平移/旋转残差；最好在多个不同的既有静止姿态复核，并记录完整响应。当前机器人服务未运行，未执行此核查。
 
-## 下一次接入硬件：先做静止、只读的姿态约定审计
+## 历史姿态约定审计步骤（已完成，不是下一次标定的前置操作）
 
 不要先重采 15 组。现场先确认机器人完全静止、工具和 User 坐标系未改动，启动已核准的 DOBOT 只读状态服务；**不得**执行 RequestControl、EnableRobot、ClearError、SetPayload 或任何运动命令。保持同一姿态，依次保存以下三条命令的完整响应、时间戳与 `res`；若服务要求使能/控制权，立即停止：
 
@@ -42,7 +46,9 @@ ros2 run autoweld_calibration handeye_cli audit-convention \
 
 本机 Mech-Eye Welding、固件 V2.5.4 对 `extractCurrentImageFirstCorner` 的 F 命令真实回复 `-11: Unsupported command`。原因未从可见源码确认，验证流程**不能依赖 F**；应从 3D 标定板点、2D 圆心结合深度，或固定板平面得到相机系观测。机器人静止、板固定时取同一个物理特征，不能把不同帧、不同点强行配对。
 
-可操作的替代实验：另取至少三组不参与求解的静止姿态，在每组保存原始 2D 图、3D depth/PLY、`GetPose(user=0,tool=0)` 和时间戳；选 CGB-020 同一圆心索引，在 2D 检测后使用 SDK 2.6.0 `getPointCloudAfterMapping(depthMap, textureValidMask, intrinsics, pointCloud)` 将 2D mask 映射到 3D（本机 header 为 `Mapping2DToDepth.h`，要求点云单位 mm），再对该圆心附近有效点做局部平面拟合取得 `P_camera`。若圆心映射不稳定，可比较固定板平面的法向和面上特征，但**不能把不同姿态各自任取一个平面点当成同一物理点**。将每组相同特征的点交给 `verify`，分别按 candidate 与 inverse(candidate) 计算逐姿态 `P_base`、均值、RMS 和最大偏差。该 2D/3D 对应提取尚未写成自动代码，也尚未真机验证。
+可操作的替代实验：另取至少三组不参与求解的静止姿态，在每组保存原始 2D 图、3D depth/PLY、`GetPose(user=0,tool=0)` 和时间戳；选 CGB-020 同一个**物理圆心**，在 2D 检测后使用 SDK 2.6.0 `getPointCloudAfterMapping(depthMap, textureValidMask, intrinsics, pointCloud)` 将 2D mask 映射到 3D（本机 header 为 `Mapping2DToDepth.h`，要求点云单位 mm）。`validation_feature_extract --session <validation目录>` 已实现 5×4 非对称圆点检测与单个圆心 7×7 像素邻域的 SDK 映射；不要把 PNG 像素下标当成 unorganized PLY 点下标。若圆心映射不稳定，可比较固定板平面的法向和面上特征，但**不能把不同姿态各自任取一个平面点当成同一物理点**。将每组相同特征的点交给 `verify`，分别按 candidate 与 inverse(candidate) 计算逐姿态 `P_base`、均值、RMS 和最大偏差。
+
+2026-10-08 第一姿态实验目录 `~/pointdata/calibration/validation_20261008_144331_227212/`：`validation_capture_once` 在 `calib` UserSet 将 2D 曝光由 30 ms **仅运行时**改为 900 ms，读回 900 ms，未调用设备持久化；采集前后 Tool0 位姿差 0.0001 mm。2D 图完整显示 CGB-020 5×4 圆点阵列。SDK 映射得到当前图像左上角圆心 `P_camera = [-131.5451, -20.6792, 372.9425] mm`；49 个映射点局部中位离散度 0.457 mm，回投影误差 0.510 px，与原始 PLY 最近点相距 0.182 mm。当前 `feature_2d3d.yaml` 仅标记为**单姿态候选固定特征**：跨姿态必须核验板标签/网格方向，确保抽取的是同一个物理圆点。当前正式 `hand_eye.result` 仍为 null，尚不能判别 candidate 方向或精度。30 ms 的较早数据在另一个 Tool0 姿态，不可作同视角曝光 A/B 对照。
 
 `record --phase calibration|validation --detection success|failure --pose X,Y,Z,Rx,Ry,Rz --evidence <实际证据> [--point-camera-mm X,Y,Z]` 只记录外部结果。`record-live-pose` 参数类似，但从 DOBOT 只读服务自动获取六数，避免人工抄写；**SDK 检测成功/失败及图片仍需独立提供**，且务必确保机器人在读 Pose 与相机检测之间保持静止。会话包含样本序号、UTC 时间、原始控制器 Pose、约定状态、在已确认约定下的四元数/转换矩阵、相机序列号、UserSet/profile、检测状态、图片路径及可选 3D 点。未确认约定时不生成四元数/矩阵。验证样本必须未参与 SDK 标定，且至少三组、机器人平移跨度至少 10 mm。样本的检测成功是人工提供的事实，本工具无法独立认证图片内容。
 
@@ -54,7 +60,7 @@ SDK 成功计算后，用 `candidate --session ... --output ... --sdk-result x,y
 
 最后人工审查报告及现场几何关系后，`promote` 必须指定 `--direction flange_camera|camera_flange --confirm ACCEPT_HAND_EYE --config <源码 calibration.yaml>`。约定未确认的会话无法运行 `verify`，因此也无法晋升。默认门限为 RMS ≤ 5 mm、最大误差 ≤ 10 mm，选中方向的 RMS 必须小于另一方向的一半；门限可按实验精度要求收紧。已有 hand_eye 结果默认拒绝覆盖；重新标定需另加 `--replace-existing --confirm ACCEPT_REPLACE_HAND_EYE`。更新前会在原配置旁保留带 UTC 时间戳的备份，只替换 `hand_eye` 段，不改 `welding_tcp` / `payload`。本流程的质量报告为独立固定点一致性指标，不是 SDK 自带 residual。
 
-## 尚未实现 / 待真机验证
+## 尚未真机验证
 
-- ROS2 `GetPose` 已可只读自动记录原始六数；C++ SDK live session 驱动已编译，**未实机运行**，需先确认姿态约定，再现场验证时序、相机 UserSet 读回、图像格式与异常恢复。SDK 内部采样重启恢复未实现，发生中断应启动新 session。今天的旧官方 sample 结果无法用本工具事后补全 15 组 Pose/图像映射。
-- 首次实机应核验时间同步、Tool0 语义、固定角点识别是否稳定、SDK 输出方向和误差门限；不得仅凭 SDK success 推广正式外参。
+- 人工引导入口的 UserSet/曝光应用、2D 图保存、SDK 识别时序、10 Hz 关节监测与异常处理仍只有离线构建/测试；下一次必须先做少量安全静止姿态的现场试运行，确认读数和图像质量，再决定是否采集完整 15～30 组。SDK 内部状态不支持从文件恢复，中断须新建 session。旧官方 sample 的 15 组 Pose/图像完整配对不能事后补造。
+- `calculateExtrinsics` 的 Eye-In-Hand 输出方向及候选精度仍需独立验证。至少 5 个未参与求解的姿态，使用固定板20个同编号圆点比较 candidate 和 inverse(candidate) 的 Base 一致性；不得仅凭 SDK success 更新正式外参。历史 X_original/X_diagnostic 仅供实验对照。

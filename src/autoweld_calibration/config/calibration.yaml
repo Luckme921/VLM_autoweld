@@ -2,6 +2,7 @@
 schema_version: 1
 
 frames:
+  # URDF/MoveIt 的基座与模型末端；Link6 只是名义法兰，不等于控制器精确 Tool0 FK。
   robot_base: base_link
   moveit_tip: Link6
   physical_flange: Tool0  # 控制器 frame；不属于当前 URDF
@@ -10,12 +11,14 @@ frames:
   camera: camera
 
 welding_tcp:
+  # 六点法测得的 Tool2 焊枪 TCP；原始数值只在这里人工维护。
   status: measured_raw
   source: DobotStudio Pro six-point TCP calibration
   calibration_date: null  # 实际标定日期尚未记录
   vendor_tool_index: 2
   vendor_tool_name: tcp_scut
   vendor_translation_mm: [-5.054845, 1.870853, 432.693603]
+  # 固定轴 XYZ 欧拉角（度），不能直接把数值当作 URDF 的弧度 RPY。
   vendor_rx_ry_rz_deg: [-51.630198, 2.663830, 0.154094]
   vendor_orientation_convention: fixed_xyz_euler_deg  # R=Rz(Rz)*Ry(Ry)*Rx(Rx)
   vendor_reference_frame: Tool0
@@ -24,16 +27,20 @@ welding_tcp:
   fitting_error_unit: null
 
 hand_eye:
+  # Eye-In-Hand：机器人输入是控制器真实 Base→Tool0；正式外参尚未验收。
   status: TBD
   mounting: eye_in_hand
   robot_pose_input: T_base_Tool0  # 实机标定采用控制器法兰 Pose，不用 URDF FK 替代
-  robot_pose_convention_status: TBD  # GetPose 与实时反馈/插件假设存在矛盾，手眼链路待核实
+  robot_pose_convention: fixed_xyz_euler_deg  # R = Rz * Ry * Rx；仅指 GetPose(user=0,tool=0)
+  robot_pose_convention_status: verified_for_handeye
+  robot_pose_convention_evidence: same-pose GetPose Tool0/Tool2 and GetAngle rigid-transform cross-check
   desired_transform: T_flange_camera
   sdk_output_direction: TBD  # 2.6.0 header/sample 未说明 Eye-In-Hand 的 T_A_B 方向；需独立验证
   calibration_date: null
   result: null
 
 payload:
+  # 估计的末端总负载，非 TCP 位置；不要根据质量和质心编造惯性张量。
   status: estimated
   source: DobotStudio Pro current approximate setting
   calibration_date: null
