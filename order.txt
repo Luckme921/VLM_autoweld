@@ -1,5 +1,4 @@
-codex resume
-# 当前手眼阶段暂停机器人运动；下列真机使能/气动命令仅供另行授权的现场测试使用。
+# AutoWeld 常用命令；真实硬件操作必须获得当次明确许可。
 # ============================================================
 # 1. 气动相机保护壳节点
 # ============================================================
@@ -20,78 +19,134 @@ ros2 service call /pneumatic_guard_node/set_open std_srvs/srv/SetBool "{data: fa
 # 成功时节点会分别收到 A0 01 01 A2 或 A0 01 00 A1。
 
 # ============================================================
-# 2. DOBOT CR5A 官方驱动
+# 2. DOBOT CR5A：监控、MoveIt、使能和停止
 # ============================================================
 
-# 终端A：连接 192.168.5.1 的 CR5A 控制柜
-ros2 launch dobot_bringup_v4 dobot_bringup_ros2.launch.py
+# 只读监控：终端A启动驱动，终端B查询状态和 Tool0 位姿；不获取控制权、不使能。
+ros2 launch autoweld_bringup robot.launch.py mode:=monitor
+ros2 run autoweld_bringup robot_control status
+ros2 service call /dobot_bringup_ros2/srv/GetPose dobot_msgs_v4/srv/GetPose "{user: 0, tool: 0}"
+ros2 service call /dobot_bringup_ros2/srv/GetAngle dobot_msgs_v4/srv/GetAngle "{}"
 
-# 以下控制权和使能命令属于真实硬件操作，仅在现场得到用户当次明确许可后执行。
-#然后终端 2 先执行 获取控制权：正常应该类似：res: 0
-ros2 service call /dobot_bringup_ros2/srv/RequestControl \
-  dobot_msgs_v4/srv/RequestControl "{}"
+# 只做 MoveIt 规划/模型查看：终端A改用下一条（二选一，勿与 monitor 同时启动）。
+# RViz 可以 Plan，但执行能力被关闭；这条命令不会使机器人运动。
+ros2 launch autoweld_bringup robot.launch.py mode:=moveit
 
-#然后终端 2再执行 机器人使能：正常同样应看到：res: 0
-ros2 service call /dobot_bringup_ros2/srv/EnableRobot \
-  dobot_msgs_v4/srv/EnableRobot "{}"
+# 真实 MoveIt 运动：仅在当次明确授权、现场检查安全且操作者准备执行时，
+# 终端A使用下一条替代上面的 launch；启动本身仍不获取控制权、不使能、不运动。
+ros2 launch autoweld_bringup robot.launch.py mode:=moveit allow_trajectory_execution:=true
+# 终端B按顺序确认 status -> request-control -> enable；每一步须显示 res=0，
+# 否则停止。随后仅由操作者在 RViz 审查目标和轨迹，再手动点击 Plan & Execute。
+ros2 run autoweld_bringup robot_control status
+ros2 run autoweld_bringup robot_control request-control --confirm REQUEST_CONTROL
+ros2 run autoweld_bringup robot_control enable --confirm ENABLE_ROBOT
 
-#最后终端 2再启动 MoveIt：
-ros2 launch dobot_moveit dobot_moveit.launch.py
-
-#关闭机械臂势能
-ros2 service call /dobot_bringup_ros2/srv/DisableRobot \
-  dobot_msgs_v4/srv/DisableRobot "{}"
-
-# 说明：当前环境已配置 IP_address=192.168.5.1、DOBOT_TYPE=cr5。
-# 本节是真机操作命令；离线标定和 MoveIt 模型检查请直接使用第 4 节。
+# 结束真实操作：先确认机器人停止，再在终端B下使能，复查状态，最后退出终端A。
+ros2 run autoweld_bringup robot_control disable --confirm DISABLE_ROBOT
+ros2 run autoweld_bringup robot_control status
+# DisableRobot 须显示 res=0，且现场核实已下使能；Ctrl+C 不会保证下使能。
+# 服务不可用、超时或 res 非 0 时停止并人工处置。以上命令不会自动设置 Tool/Payload。
+# 2026-10-13 真机日志曾在 Ctrl+C 退出时出现官方 action_move_server 重复 shutdown、
+# RViz/move_group 段错误；轨迹当时已报告 SUCCEEDED。当前 autoweld_bringup 在 moveit
+# 模式使用原厂轨迹服务类加安全退出入口，避免重复 rclpy.shutdown；已离线检查，未真机复测。
+# RViz/move_group 的退出段错误尚未证明消失，不要把 Ctrl+C 当成下使能操作。
+# 机器人配置源：~/autoweld_ws/src/autoweld_bringup/config/robot.yaml（CR5A/CC262/192.168.5.1）。
 
 # ============================================================
-# 3. Mech-Mind 官方相机节点（当前厂商接口手工测试）
+# 3. AutoWeld 相机采集与参数（推荐）
 # ============================================================
 
-# 终端A：启动节点，出现列表后输入相机编号并按 Enter
+# 查看配置（不连接相机、不拍照）：默认读安装副本；见下方配置说明。
+ros2 run autoweld_camera camera_profile_apply --profile handeye
+
+# 方式A，单次 SDK 采集：连接 -> 一次 capture2DAnd3D -> 保存 -> 断开。
+# handeye 当前保存 2D PNG、深度 TIFF、无纹理原始 PLY、参数快照和 manifest。
+ros2 run autoweld_camera camera_capture --profile handeye
+
+# 方式B，ROS2 服务：终端A启动等待服务；终端B每调用一次采集一次。
+# 它调用同一个单次 SDK 程序；当前不是保持 SDK 连接的常驻相机驱动。
+ros2 launch autoweld_camera camera.launch.py profile:=handeye
+ros2 service call /autoweld_camera/capture std_srvs/srv/Trigger "{}"
+
+# 只读读取当前设备参数：需要第4节厂商节点单独运行；不拍照、不改参数。
+ros2 run autoweld_camera camera_profile_dump
+
+# 配置源：~/autoweld_ws/src/autoweld_camera/config/mecheye_profiles.yaml
+# 实际运行读取：~/autoweld_ws/install/autoweld_camera/share/autoweld_camera/config/mecheye_profiles.yaml
+# 可配 camera 型号/序列号/IP，handeye/welding_scan/debug 的 UserSet、2D曝光模式/时间、
+# 3D gain/曝光序列、投影亮度、点云表面平滑、Welding 投影编码/反光处理模式，以及
+# PNG/TIFF/原始PLY/纹理PLY开关；参数快照和manifest必存。
+# 投影模式可选 Fast/Accurate/Reflective；仅 Reflective 下可设置处理模式
+# Faster/MoreComplete。当前这些字段均为 null，不会改变设备设置。
+# scan_3d.exposure_sequence_ms 可设单次曝光 [10.0]；双次如 [5.0, 20.0]，
+# 但 Reflective 模式不允许双曝光。与 scan_2d.exposure_time_ms 是不同参数。
+# 只修改 YAML 并不改变设备：下一次 AutoWeld camera_capture/服务触发采集时才运行时应用、读回；
+# handeye_manual 也读取同一 handeye profile；默认都不永久保存到设备。
+# 修改 welding_scan 前须先确认设备真实支持、读回成功并对实际工件比较点云质量。
+# null/TBD 不写设备；ros_pointcloud2 尚未实现，设 true 会报错。当前仅 handeye 可采集：
+# calib / Timed / 900 ms（provisional），运行时应用并读回，不永久保存；
+# welding_scan 和 debug 尚未配置完整，不能直接采集。3D/点云参数须先确认本机型支持。
+# 当前安装路径是指向上述源 YAML 的符号链接，修改源 YAML 后下次启动/采集即读取新值；
+# 若将来不再使用 symlink-install，则需重新 colcon build 并开新终端使用安装副本。
+# 默认输出 ~/pointdata/calibration/handeye_<时间>_<随机号>/raw/，最终 PLY 为 pointcloud.ply；
+# PLY 是相机坐标系、单位 mm，终端打印绝对路径。采集不记录机器人 Tool0 位姿。
+# PNG 是普通2D图像，TIFF 是深度图，原始PLY是焊缝算法主输入，纹理PLY是可选彩色点云；
+# 这些输出由 outputs 开关控制，不代表自动识别标定板圆点。
+# 方式A可加 --dry-run 离线预览，或加 --output-root /绝对路径 自定根目录；
+# 方式B可在 launch 后加 output_root:=/绝对路径。一次只运行一种相机采集入口。
+# 2026-10-13 两种方式均有成功采集记录；SDK 的 /var/log 权限与网卡探测警告
+# 未阻止当次保存。当前改用配置 IP 直连并核对设备身份，改动已离线编译/测试，
+# 警告是否消失尚待下一次获准采集时确认；不要把警告静默忽略。
+
+# ============================================================
+# 4. Mech-Mind 官方相机节点（厂商接口手工测试）
+# ============================================================
+
+# 方式C，厂商 ROS2 节点：终端A启动后按提示选择相机；终端B请求采集。
+# 与第3节方式A/B不同：固定文件名会覆盖旧 PLY，不生成 task/session/manifest。
 ros2 run mecheye_ros_interface start --ros-args -p save_file:=true
 
-# 终端B：查看相机信息
 ros2 service call /device_info mecheye_ros_interface/srv/DeviceInfo
 
-# 终端B：采集无纹理点云并查看 PLY
 ros2 service call /capture_point_cloud mecheye_ros_interface/srv/CapturePointCloud
 ls -lh /home/luck/pointdata/point_cloud.ply
 
-# 终端B：采集带纹理点云并查看 PLY
 ros2 service call /capture_textured_point_cloud mecheye_ros_interface/srv/CaptureTexturedPointCloud
 ls -lh /home/luck/pointdata/textured_point_cloud.ply
 
-# 说明：服务回复 error_code=0 才表示采集成功。当前厂商源码固定覆盖上述 PLY，
-# 尚未实现正式系统要求的 task_id、.tmp 校验和原子重命名，只用于下一步单节点测试。
+# error_code=0 才表示采集成功；厂商图像另存 /tmp。正式任务统一归档用第3节。
+# 厂商节点和 AutoWeld SDK 采集不能同时占用相机；profile_dump 只供厂商节点使用。
+# 若使用厂商节点并获准修改相机运行时参数，可执行下一条应用 handeye 配置并读回；
+# 它不拍照，默认不永久保存。第3节 AutoWeld 采集会自行应用 profile，无须先执行此命令。
+ros2 run autoweld_camera camera_profile_apply --profile handeye --apply
 
 # ============================================================
-# 4. 标定配置离线检查（不连接设备）
+# 5. 标定配置与 MoveIt 离线检查（不连接设备）
 # ============================================================
 ros2 run autoweld_calibration calibration_inspect
 
 # 说明：读取构建后安装的 calibration.yaml，显示 Tool 2 转换结果、payload 和手眼状态。
 # 修改 src/autoweld_calibration/config/calibration.yaml 后先重新构建该包。
-# Tool2 先前对照支持固定轴 XYZ；手眼 GetPose 姿态约定正在复核，不可直接晋升候选外参。
+# Tool2 固定轴 XYZ 已用于离线 TCP；D1/D2/D3 两组手眼外参仍只是候选，不能用于焊接。
 
 # 离线 MoveIt/RViz：不启动 DOBOT 驱动或真实控制器；关闭图形界面可用 use_rviz:=false。
 # RViz 用于查看模型；此安全离线模式关闭 Move/Execute action，规划服务仍可用。
 ros2 launch autoweld_calibration offline_moveit.launch.py
 
 # ============================================================
-# 5. 手眼记录与离线验证工具
+# 6. 手眼记录与人工引导标定
 # ============================================================
 ros2 run autoweld_calibration handeye_cli --help
+ros2 run autoweld_calibration handeye_manual --dry-run
+ros2 run autoweld_calibration handeye_manual --list-poses
 
-# 说明：默认离线；仅 record-live-pose 会读取 GetPose(user=0,tool=0)，不会运动。
-# SDK 自动采集尚未接入；完整步骤和安全条件见 src/autoweld_calibration/HAND_EYE.md。
+# 以下为未来获准现场标定时的入口：程序不控制机器人；每次由操作者先用 MoveIt
+# 手动移动并停稳，再按 Enter 采样。当前仅离线构建/测试，尚未真机验证此入口；
+# 首次连接后先做少量静止姿态试运行，不直接开始完整15组标定。
+ros2 run autoweld_calibration handeye_manual
 
-# ============================================================
-# 6. 相机参数 profile（默认只离线预览，不连接设备）
-# ============================================================
-ros2 run autoweld_camera camera_profile_apply --profile handeye
-
-# 说明：加 --apply 才会经官方 Mech-Eye ROS2 服务改变运行时参数；
-# 只有再加 --save-to-device 才会持久化设备 UserSet。900 ms 仍是 provisional。
-# 实际调用前需确认相机和官方节点在线，且现场允许修改运行参数。
+# handeye_manual 默认用 handeye profile，单独占有 SDK 相机连接；厂商相机节点必须关闭。
+# 会话存于 ~/pointdata/calibration/handeye_<时间>_<随机号>/，历史位姿参考库位于
+# ~/pointdata/calibration/pose_library/。失败/运动样本不计数，SDK录入后异常则终止会话。
+# 达到至少15个有效姿态后输入 c、再输入 YES 才求解 candidate.yaml；不更新正式外参。
+# handeye_cli 默认离线；仅 record-live-pose 读取 GetPose。详见 HAND_EYE.md。

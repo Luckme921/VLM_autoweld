@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""One-shot SDK capture into a unique AutoWeld data directory."""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+import yaml
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from autoweld_camera.profiles import load_profile, validate_capture_profile
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Capture 2D, depth and raw PLY into ~/pointdata")
+    parser.add_argument("--profile", default="handeye", choices=("handeye", "welding_scan", "debug"))
+    parser.add_argument("--output-root", type=Path, default=Path.home() / "pointdata")
+    parser.add_argument("--dry-run", action="store_true", help="validate command without connecting or writing")
+    args = parser.parse_args()
+    try:
+        config = Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml"
+        profile = validate_capture_profile(load_profile(config, args.profile))
+        root = args.output_root.expanduser()
+        if not root.is_absolute():
+            raise ValueError("--output-root must be absolute")
+        root = root.resolve()
+        task_id = ("handeye_" if args.profile == "handeye" else "task_") + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
+        parent = root / ("calibration" if args.profile == "handeye" else "tasks")
+        session = parent / task_id
+        binary = Path(get_package_prefix("autoweld_camera")) / "lib/autoweld_camera/camera_validation_once"
+        command = [str(binary), "--config", str(config), "--capture", "--output-dir",
+                   str(session / "raw"), "--profile", args.profile]
+        if args.dry_run:
+            print("DRY RUN: no camera connection or files created")
+            print("Would save to:", session)
+            return 0
+        parent.mkdir(parents=True, exist_ok=True)
+        lock = Path(f"/tmp/autoweld_camera_sdk_{os.getuid()}.lock").open("a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("another AutoWeld camera capture is active") from error
+        session.mkdir(exist_ok=False)
+        profile_snapshot = session / "profile_snapshot.yaml"
+        manifest = {"task_id": task_id, "profile": args.profile, "camera": profile["camera"],
+                    "created_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "frame": "camera", "point_cloud_unit": "mm", "requested_outputs": profile["outputs"],
+                    "profile_config": str(config), "profile_snapshot": str(profile_snapshot),
+                    "status": "incomplete"}
+
+        def save_manifest():
+            temporary = session / "manifest.yaml.tmp"
+            temporary.write_text(yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            temporary.replace(session / "manifest.yaml")
+
+        save_manifest()
+        profile_temporary = session / "profile_snapshot.yaml.tmp"
+        profile_temporary.write_text(yaml.safe_dump(profile, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        profile_temporary.replace(profile_snapshot)
+        result = subprocess.run(command, check=False)
+        if result.returncode:
+            manifest["error"] = f"camera_validation_once exited with {result.returncode}"
+            save_manifest()
+            raise RuntimeError(manifest["error"])
+        raw = session / "raw"
+        names = {"image_2d_png": "image_2d.png", "depth_tiff": "depth.tiff",
+                 "raw_ply": "pointcloud.ply", "textured_ply": "textured_pointcloud.ply"}
+        required = [raw / name for key, name in names.items() if profile["outputs"][key]]
+        required.append(raw / "camera_snapshot.yaml")
+        if not all(path.is_file() and path.stat().st_size > 0 for path in required):
+            manifest["error"] = "capture returned success but required files are missing or empty"
+            save_manifest()
+            raise RuntimeError(manifest["error"])
+        manifest["status"] = "complete_capture_only_feature_unverified"
+        manifest["files"] = {path.name: {"path": str(path), "bytes": path.stat().st_size,
+                                         "sha256": sha256_file(path)} for path in required}
+        manifest["camera_snapshot"] = str(raw / "camera_snapshot.yaml")
+        manifest["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
+        save_manifest()
+        print("Capture directory:", session)
+        if profile["outputs"]["raw_ply"]:
+            print("Raw PLY:", raw / "pointcloud.ply")
+        return 0
+    except (ValueError, OSError, RuntimeError) as error:
+        print(f"camera_capture: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

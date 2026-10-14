@@ -27,10 +27,21 @@ PARAMETERS = {
         "exposure_mode": ("Scan2DExposureMode", "enum", {"Timed", "Auto", "HDR", "Flash"}),
         "exposure_time_ms": ("Scan2DExposureTime", "float", (0.1, 999.0)),
     },
-    "scan_3d": {"gain_db": ("Scan3DGain", "float", (0.0, 16.0))},
+    "scan_3d": {
+        "gain_db": ("Scan3DGain", "float", (0.0, 16.0)),
+        "exposure_sequence_ms": ("Scan3DExposureSequence", "float_array", (0.1, 99.0)),
+    },
+    "projector": {
+        "power_level": ("ProjectorPowerLevel", "enum", {"Low", "Normal", "High"}),
+        "fringe_coding_mode": ("ProjectorFringeCodingMode", "enum", {"Fast", "Accurate", "Reflective"}),
+        "processing_mode": ("ProjectorProcessingMode", "enum", {"Faster", "MoreComplete"}),
+    },
     "point_cloud": {"surface_smoothing": (
         "PointCloudSurfaceSmoothing", "enum", {"Off", "Weak", "Normal", "Strong"})},
 }
+
+OUTPUTS = ("image_2d_png", "depth_tiff", "raw_ply", "textured_ply",
+           "ros_pointcloud2", "camera_snapshot", "manifest")
 
 
 def _unset(value):
@@ -48,7 +59,7 @@ def load_profile(path, name):
     if not all(isinstance(camera.get(k), str) and camera[k] for k in ("model", "serial", "ip")):
         raise ValueError("camera identity incomplete")
     source = profiles[name]
-    if not isinstance(source, dict) or set(source) - {"device_user_set", "scan_2d", "scan_3d", "point_cloud", "status"}:
+    if not isinstance(source, dict) or set(source) - {"device_user_set", "scan_2d", "scan_3d", "projector", "point_cloud", "outputs", "status"}:
         raise ValueError("invalid profile keys")
     user_set = source.get("device_user_set")
     if not _unset(user_set) and (not isinstance(user_set, str) or not user_set.strip()):
@@ -67,13 +78,49 @@ def load_profile(path, name):
             if kind == "enum":
                 if value not in allowed:
                     raise ValueError(f"invalid {section}.{key}: {value}")
+            elif kind == "float_array":
+                if (not isinstance(value, list) or not 1 <= len(value) <= 2 or
+                    any(type(item) not in (int, float) or not math.isfinite(item) or
+                        not allowed[0] <= item <= allowed[1] for item in value)):
+                    raise ValueError(f"invalid {section}.{key}: {value}")
             elif type(value) not in (int, float) or not math.isfinite(value) or not allowed[0] <= value <= allowed[1]:
                 raise ValueError(f"invalid {section}.{key}: {value}")
-            values[f"{section}.{key}"] = float(value) if kind == "float" else value
+            values[f"{section}.{key}"] = ([float(item) for item in value] if kind == "float_array"
+                                             else float(value) if kind == "float" else value)
     if values and _unset(user_set):
         raise ValueError("configured parameters require an explicit UserSet")
+    if "projector.processing_mode" in values and values.get("projector.fringe_coding_mode") != "Reflective":
+        raise ValueError("projector.processing_mode requires Reflective fringe_coding_mode")
+    if (values.get("projector.fringe_coding_mode") == "Reflective" and
+        len(values.get("scan_3d.exposure_sequence_ms", [])) > 1):
+        raise ValueError("Reflective mode does not support multiple 3D exposures")
+    outputs = source.get("outputs")
+    if not isinstance(outputs, dict) or set(outputs) != set(OUTPUTS) or any(type(value) is not bool for value in outputs.values()):
+        raise ValueError("outputs must list every supported output as true or false")
+    if not any(outputs[key] for key in ("image_2d_png", "depth_tiff", "raw_ply", "textured_ply")):
+        raise ValueError("at least one captured data output is required")
+    if not outputs["camera_snapshot"] or not outputs["manifest"]:
+        raise ValueError("camera_snapshot and manifest are required for traceability")
+    if outputs["ros_pointcloud2"]:
+        raise ValueError("ros_pointcloud2 is reserved but not implemented; must remain false")
     return {"camera": camera, "name": name, "user_set": None if _unset(user_set) else user_set,
-            "parameters": values, "status": source.get("status")}
+            "parameters": values, "outputs": outputs, "status": source.get("status")}
+
+
+def validate_capture_profile(profile):
+    """Fail closed on required capture settings; optional null fields are skipped."""
+    if profile["user_set"] is None:
+        raise ValueError(f"profile {profile['name']} has no UserSet; configure and validate it first")
+    if profile["name"] == "handeye" and (
+        profile["parameters"].get("scan_2d.exposure_mode") != "Timed" or
+        profile["parameters"].get("scan_2d.exposure_time_ms") is None
+    ):
+        raise ValueError("handeye requires Timed 2D exposure and exposure_time_ms")
+    if profile["name"] == "welding_scan" and (
+        not profile["outputs"]["raw_ply"] or not profile["parameters"]
+    ):
+        raise ValueError("welding_scan requires raw_ply and validated acquisition parameters")
+    return profile
 
 
 def _read(backend, key):
@@ -83,6 +130,10 @@ def _read(backend, key):
 
 
 def _matches(expected, actual):
+    if isinstance(expected, list):
+        return (isinstance(actual, (list, tuple)) and len(expected) == len(actual) and
+                all(type(value) in (int, float) and math.isclose(item, value, abs_tol=0.01)
+                    for item, value in zip(expected, actual)))
     return (type(actual) in (int, float) and math.isclose(expected, actual, abs_tol=0.01)
             if type(expected) is float else expected == actual)
 
@@ -101,7 +152,11 @@ def apply_profile(profile, backend, save_to_device=False):
         raise ValueError("UserSet readback mismatch; device was NOT saved")
     before, after = {}, {}
     # Mode first, then exposure: some devices only expose timed exposure in Timed mode.
-    for key, expected in profile["parameters"].items():
+    ordered = sorted(profile["parameters"], key=lambda key: (
+        0 if key == "scan_2d.exposure_mode" else
+        1 if key == "projector.fringe_coding_mode" else 2))
+    for key in ordered:
+        expected = profile["parameters"][key]
         sdk_name, kind, _ = PARAMETERS[key.split(".")[0]][key.split(".")[1]]
         before[key] = _read(backend, key)
         if not _matches(expected, before[key]):

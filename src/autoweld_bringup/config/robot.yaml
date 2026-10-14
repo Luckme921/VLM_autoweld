@@ -1,0 +1,13 @@
+# 机器人启动配置；只用于选择官方驱动/规划模型及网络地址。
+# 启动不会自动 RequestControl、EnableRobot、设置 Tool/Payload 或运动。
+schema_version: 1
+robot:
+  # 型号和控制柜型号用于人工核对，不应当成自动使能许可。
+  model: CR5A
+  controller: CC262
+  # 控制柜以太网地址；连接前核对现场网络。
+  ip: 192.168.5.1
+  # 官方 DOBOT ROS2 包使用的机器人类型标识（对应 cr5_moveit）。
+  vendor_robot_type: cr5
+  # 官方只读状态服务和显式控制服务的共同前缀。
+  service_prefix: /dobot_bringup_ros2/srv

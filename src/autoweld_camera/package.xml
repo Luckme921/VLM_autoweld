@@ -2,14 +2,18 @@
 <package format="3">
   <name>autoweld_camera</name>
   <version>0.1.0</version>
-  <description>Validated runtime camera profiles; no image capture or robot control.</description>
+  <description>Mech-Eye runtime profiles and explicit single-shot validation capture; no robot control.</description>
   <maintainer email="1814313359@qq.com">Luckme921</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <depend>libopencv-dev</depend>
+  <depend>libyaml-cpp-dev</depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
   <exec_depend>mecheye_ros_interface</exec_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <export><build_type>ament_cmake</build_type></export>

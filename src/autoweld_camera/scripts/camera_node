@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Explicit ROS2 capture service; does not connect to camera on startup."""
+
+import subprocess
+import sys
+
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from autoweld_camera.capture_service import capture_command
+from autoweld_camera.profiles import load_profile, validate_capture_profile
+
+
+def main():
+    import rclpy
+    from rclpy.node import Node
+    from std_srvs.srv import Trigger
+    from pathlib import Path
+
+    class CameraNode(Node):
+        def __init__(self):
+            super().__init__("autoweld_camera")
+            self.declare_parameter("profile", "handeye")
+            self.declare_parameter("output_root", str(Path.home() / "pointdata"))
+            profile = self.get_parameter("profile").value
+            root = self.get_parameter("output_root").value
+            config = Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml"
+            validate_capture_profile(load_profile(config, profile))
+            self.command = capture_command(get_package_prefix("autoweld_camera"), profile, root)
+            self.create_service(Trigger, "~/capture", self.capture)
+            self.get_logger().info(f"Ready; profile={profile}; output_root={root}; no camera connection until capture request")
+
+        def capture(self, request, response):
+            try:
+                result = subprocess.run(self.command, capture_output=True, text=True,
+                                        timeout=180, check=False)
+                response.success = result.returncode == 0
+                response.message = (result.stdout if response.success else result.stderr).strip()[-2000:]
+                if not response.success:
+                    self.get_logger().error(response.message)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                response.success = False
+                response.message = str(error)
+                self.get_logger().error(response.message)
+            return response
+
+    rclpy.init()
+    node = None
+    try:
+        node = CameraNode()
+        rclpy.spin(node)
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"camera_node: {error}", file=sys.stderr)
+        sys.exit(1)

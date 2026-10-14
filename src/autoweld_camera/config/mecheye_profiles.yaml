@@ -1,39 +1,97 @@
+# 相机运行参数唯一人工维护入口；修改后先检查实际安装副本是否同步。
+# null 表示不写设备；所有非空参数仅在运行时应用并读回，默认绝不永久保存。
 schema_version: 1
 camera:
+  # 连接后逐项核对设备身份，不匹配则拒绝采集。
   model: Mech-Eye Welding
   serial: WDM3525BA510C045
   ip: 192.168.5.6
 profiles:
   handeye:
+    # 手眼标定：calib 参数组；900 ms 仅在当时光照下验证 CGB-020 可识别，并非最优值。
     device_user_set: calib
     scan_2d:
+      # 2D 图曝光模式；Timed=固定曝光，exposure_time_ms 单位毫秒。
       exposure_mode: Timed
       exposure_time_ms: 900.0
     scan_3d:
+      # 3D 增益，单位 dB；未确认当前设备可调范围时保持 null。
       gain_db: null
+      # 3D 曝光时间序列，单位 ms，例如 [10.0]；双曝光可写 [5.0, 20.0]。
+      # Reflective 编码模式下禁止双曝光。不要把 2D 的 900 ms 写到这里。
+      exposure_sequence_ms: null
+    projector:
+      # 投影亮度：Low/Normal/High；反光/深色工件应实测，默认不写。
+      power_level: null
+      # Welding 投影编码模式：Fast/Accurate/Reflective；当前不改动设备原设置。
+      fringe_coding_mode: null
+      # 仅 Reflective 下可配置 Faster/MoreComplete；当前不改动。
+      processing_mode: null
     point_cloud:
+      # 点云表面平滑：Off/Weak/Normal/Strong；null 保持设备原设置。
       surface_smoothing: null
+    outputs:
+      image_2d_png: true       # 普通原始2D图片
+      depth_tiff: true         # 原始深度图
+      raw_ply: true            # 无纹理XYZ PLY，点坐标单位mm，算法主输入
+      textured_ply: false     # 带颜色/纹理PLY，可选且增加文件大小
+      ros_pointcloud2: false  # 调试发布尚未实现，必须为false
+      camera_snapshot: true   # 实际相机参数快照，必须为true
+      manifest: true          # 本次任务清单和文件关联，必须为true
     status:
       exposure_time_status: provisional
       validated_for_cgb020_detection: true
       note: 2026-10-07 current lighting; minimum stable exposure not yet measured
   welding_scan:
+    # 焊缝扫描尚未完成工件实测；不能照搬 handeye 的 900 ms 或反光模式。
+    # 使用前填 UserSet 和所需参数，并通过实际点云质量验证。
     device_user_set: null
     scan_2d:
       exposure_mode: null
       exposure_time_ms: null
     scan_3d:
       gain_db: null
+      exposure_sequence_ms: null
+    projector:
+      power_level: null
+      # 反光工件可试 Reflective；普通工件可比较 Fast/Accurate。
+      # 只是待调选项，null 不会写设备；不要未经测试直接用于焊接任务。
+      fringe_coding_mode: null
+      processing_mode: null
     point_cloud:
       surface_smoothing: null
+    outputs:
+      # 同 handeye 的输出含义；默认只保存主 PLY、快照和清单。
+      image_2d_png: false
+      depth_tiff: false
+      raw_ply: true
+      textured_ply: false
+      ros_pointcloud2: false
+      camera_snapshot: true
+      manifest: true
     status: TBD
   debug:
+    # 调试 profile：默认仍不设置设备参数，保留较多原始输出便于对比。
     device_user_set: null
     scan_2d:
       exposure_mode: null
       exposure_time_ms: null
     scan_3d:
       gain_db: null
+      exposure_sequence_ms: null
+    projector:
+      power_level: null
+      fringe_coding_mode: null
+      processing_mode: null
     point_cloud:
       surface_smoothing: null
+    outputs:
+      # 同 handeye 的输出含义；默认多保存2D和深度用于排查。
+      image_2d_png: true
+      depth_tiff: true
+      raw_ply: true
+      textured_ply: false
+      ros_pointcloud2: false
+      camera_snapshot: true
+      manifest: true
     status: unconfigured

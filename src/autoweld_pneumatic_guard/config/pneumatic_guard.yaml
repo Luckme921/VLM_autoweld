@@ -1,8 +1,10 @@
 pneumatic_guard_node:
   ros__parameters:
-    # 已在本机确认该链接指向 ../../ttyUSB0。
+    # CH340 的稳定 by-id 路径；插拔后核对符号链接实际指向，不依赖 ttyUSB 编号。
     port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+    # 继电器串口协议波特率，设备实测为 9600。
     baud_rate: 9600
+    # 等待继电器 ACK 的最长时间，单位毫秒；超时不表示动作成功。
     response_timeout_ms: 500
 
     # 安全默认值。true：不访问串口；false：服务调用会驱动真实硬件。

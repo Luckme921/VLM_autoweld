@@ -9,8 +9,8 @@ AutoWeld 是基于 ROS2 Humble 的自动焊接项目，目标硬件包括 DOBOT 
 - 已实现 `autoweld_pneumatic_guard`：通过 CH340 串口控制相机气动保护壳。
 - 已完成保护壳打开、关闭及串口回复的真实硬件验证。
 - 已确认 DOBOT 和 Mech-Mind 官方 ROS2 工作空间的基本启动与状态/采集接口。
-- 相机拍照与 PLY 原子保存节点尚未开始实现。
-- 已增加独立 `autoweld_camera` 运行时 profile 工具；900 ms 仅为 CGB-020 当前环境的临时可识别曝光，不会默认保存到相机。
+- 已有 `autoweld_camera` 单次 SDK 采集、profile 工具及显式请求的 ROS2 服务入口；2D、深度、PLY 与参数快照按独立目录保存。新服务入口尚未真机验证。
+- 已有 `autoweld_bringup` 的 monitor/moveit 组合启动及显式控制 CLI；launch 不自动获取控制权或使能。900 ms 仅为 CGB-020 当前环境的临时可识别曝光。
 - 已建立 `autoweld_calibration` 的统一标定数据源及离线 MoveIt `welding_tcp` overlay。Tool 2 是相对控制器 Tool0（物理法兰）的六点 TCP；当前 CR5 URDF 的 `Link6` 仅作名义法兰，控制器与模型 FK 的姿态相关误差另行研究。
 
 ## 构建
@@ -18,7 +18,7 @@ AutoWeld 是基于 ROS2 Humble 的自动焊接项目，目标硬件包括 DOBOT 
 ```bash
 source /opt/ros/humble/setup.bash
 cd ~/autoweld_ws
-colcon build --packages-select autoweld_pneumatic_guard autoweld_calibration autoweld_camera
+colcon build --packages-select autoweld_pneumatic_guard autoweld_calibration autoweld_camera autoweld_bringup
 source install/setup.bash
 ```
 
@@ -37,7 +37,7 @@ source install/setup.bash
 
 ## 标定数据
 
-唯一人工维护的标定文件是 [`src/autoweld_calibration/config/calibration.yaml`](src/autoweld_calibration/config/calibration.yaml)。`install/` 内的副本由构建生成。先前三姿态 Tool0→Tool2 对照支持 Tool 2 固定轴 XYZ 欧拉角，但完整原始序列未归档；实时 `ToolVectorActual` 文档及厂商 MoveIt 插件的旋转向量假设与此不同，**手眼 `GetPose` 约定仍需独立核验**。Tool0 为物理法兰；`Link6` 是当前 URDF 的名义法兰。离线 overlay 从 YAML 派生固定关节，不修改厂商工作空间。2026-10-07 手眼实验得到的外参仍为候选，原始文件归档于 `~/pointdata/calibration/handeye_20261007_212231/`，正式 hand_eye 结果保持空值。详见[手眼工具与待核实项](src/autoweld_calibration/HAND_EYE.md)。
+唯一人工维护的几何标定文件是 [`src/autoweld_calibration/config/calibration.yaml`](src/autoweld_calibration/config/calibration.yaml)，相机运行参数单独维护在 [`src/autoweld_camera/config/mecheye_profiles.yaml`](src/autoweld_camera/config/mecheye_profiles.yaml)。`install/` 内的副本由构建生成。Tool 2 使用已交叉验证的固定轴 XYZ 欧拉角；实时 `ToolVectorActual` 文档及厂商 MoveIt 插件的旋转向量表示属于不同接口，不应混用。Tool0 为物理法兰；`Link6` 是当前 URDF 的名义法兰。离线 overlay 从 YAML 派生固定关节，不修改厂商工作空间。2026-10-07 的原始外参与后续诊断拟合外参都仅为候选，正式 `hand_eye.result` 保持空值，不得用于真实焊接。详见[手眼工具与待核实项](src/autoweld_calibration/HAND_EYE.md)。
 
 ## 数据约定
 

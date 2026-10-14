@@ -5,7 +5,8 @@ from rclpy.node import Node
 
 from mecheye_ros_interface.srv import (
     DeviceInfo, GetCurrentUserSet, SetCurrentUserSet, GetEnumParameter,
-    SetEnumParameter, GetFloatParameter, SetFloatParameter, SaveAllSettingsToUserSets,
+    SetEnumParameter, GetFloatParameter, SetFloatParameter,
+    GetFloatArrayParameter, SetFloatArrayParameter, SaveAllSettingsToUserSets,
 )
 
 
@@ -60,6 +61,11 @@ class RosBackend:
         return value
 
     def get_parameter(self, name, kind):
+        if kind == "float_array":
+            value = list(self._call("get_float_array_parameter", GetFloatArrayParameter, name=name).array)
+            if not value:
+                raise RuntimeError(f"{name} unavailable or unsupported (empty vendor readback)")
+            return value
         service = GetEnumParameter if kind == "enum" else GetFloatParameter
         endpoint = "get_enum_parameter" if kind == "enum" else "get_float_parameter"
         value = self._call(endpoint, service, name=name).value
@@ -70,6 +76,9 @@ class RosBackend:
         return value
 
     def set_parameter(self, name, kind, value):
+        if kind == "float_array":
+            self._call("set_float_array_parameter", SetFloatArrayParameter, name=name, array=value)
+            return
         service = SetEnumParameter if kind == "enum" else SetFloatParameter
         endpoint = "set_enum_parameter" if kind == "enum" else "set_float_parameter"
         self._call(endpoint, service, name=name, value=value)
