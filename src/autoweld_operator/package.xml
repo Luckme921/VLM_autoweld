@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>autoweld_operator</name><version>0.1.0</version>
+  <description>Operator-guided pipe seam extraction, MoveIt planning and dry tracing.</description>
+  <maintainer email="1814313359@qq.com">Luckme921</maintainer><license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend><buildtool_depend>ament_cmake_python</buildtool_depend>
+  <exec_depend>autoweld_camera</exec_depend><exec_depend>autoweld_calibration</exec_depend>
+  <exec_depend>autoweld_seam</exec_depend><exec_depend>autoweld_bringup</exec_depend>
+  <exec_depend>dobot_msgs_v4</exec_depend><exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend><exec_depend>action_msgs</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend><exec_depend>launch</exec_depend>
+  <exec_depend>ament_index_python</exec_depend><exec_depend>rclpy</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend><exec_depend>python3-pyqt5</exec_depend>
+  <exec_depend>python3-gi</exec_depend><exec_depend>gir1.2-wnck-3.0</exec_depend>
+  <exec_depend>python3-numpy</exec_depend><exec_depend>python3-scipy</exec_depend><exec_depend>python3-yaml</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>trajectory_msgs</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

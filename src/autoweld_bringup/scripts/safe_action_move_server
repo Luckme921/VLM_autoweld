@@ -1,16 +1,31 @@
 #!/usr/bin/env python3
-"""Run the vendor trajectory server with guarded ROS shutdown; motion logic is unchanged."""
+"""Vendor trajectory adapter; keep controller faults latched for seam tracing."""
 
+import os
 import rclpy
+from dobot_msgs_v4.srv import Stop
 from rclpy.executors import ExternalShutdownException
 from dobot_moveit.action_move_server import FollowJointTrajectoryServer
+
+
+class SeamTrajectoryServer(FollowJointTrajectoryServer):
+    def _do_stop(self):
+        self._cancel_flag.set()
+        if not self._call(self._srv_stop, Stop.Request(), timeout=3.0):
+            self.get_logger().error("Stop 未获控制器确认，请现场核实机器人状态")
+
+    def _call_servoj(self, deg, t):
+        if self._cancel_flag.is_set():
+            return False
+        return super()._call_servoj(deg, t)
 
 
 def main():
     rclpy.init()
     node = None
     try:
-        node = FollowJointTrajectoryServer()
+        node = (SeamTrajectoryServer() if os.getenv("AUTOWELD_PRESERVE_FAULTS") == "1"
+                else FollowJointTrajectoryServer())
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass

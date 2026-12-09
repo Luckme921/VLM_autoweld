@@ -79,3 +79,22 @@ def test_guarded_server_handles_signal_shutdown_without_second_shutdown(monkeypa
     monkeypatch.setattr(module.rclpy, "try_shutdown", lambda: events.append("try_shutdown"))
     module.main()
     assert events == ["init", "destroy", "try_shutdown"]
+
+
+def test_seam_stop_preserves_controller_fault():
+    from importlib.machinery import SourceFileLoader
+    from threading import Event
+
+    path = Path(__file__).resolve().parents[1] / "scripts/safe_action_move_server"
+    loader = SourceFileLoader("autoweld_stop_test", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    calls = []
+    def call(service, request, timeout):
+        calls.append((service, type(request), timeout))
+        return True
+    node = SimpleNamespace(_cancel_flag=Event(), _srv_stop=object(), _call=call)
+    module.SeamTrajectoryServer._do_stop(node)
+    assert calls == [(node._srv_stop, module.Stop.Request, 3.0)]
+    assert module.SeamTrajectoryServer._call_servoj(node, [0.0]*6, .1) is False

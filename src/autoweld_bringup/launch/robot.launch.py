@@ -27,7 +27,11 @@ def _launch(context):
         # Include the same robot model launch and the same vendor server class,
         # but use our guarded process entrypoint to avoid duplicate shutdown.
         moveit = Path(get_package_share_directory(f"{robot['vendor_robot_type']}_moveit")) / "launch/dobot_moveit.launch.py"
+        welding = LaunchConfiguration("welding_tcp", default="false").perform(context).lower() == "true"
+        if welding:
+            moveit = Path(get_package_share_directory("autoweld_calibration")) / "launch/welding_moveit.launch.py"
         actions.append(Node(package="autoweld_bringup", executable="safe_action_move_server",
+                            additional_env={"AUTOWELD_PRESERVE_FAULTS": "1" if welding else "0"},
                             output="screen", parameters=[{"trajectory_execution_timeout": 120.0}]))
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(moveit)),
@@ -39,5 +43,6 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("mode", default_value="monitor"),
         DeclareLaunchArgument("allow_trajectory_execution", default_value="false"),
+        DeclareLaunchArgument("welding_tcp", default_value="false", choices=["true", "false"]),
         OpaqueFunction(function=_launch),
     ])

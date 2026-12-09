@@ -13,12 +13,14 @@ AutoWeld 是基于 ROS2 Humble 的自动焊接项目，目标硬件包括 DOBOT 
 - 已有 `autoweld_bringup` 的 monitor/moveit 组合启动及显式控制 CLI；launch 不自动获取控制权或使能。900 ms 仅为 CGB-020 当前环境的临时可识别曝光。
 - 已建立 `autoweld_calibration` 的统一标定数据源及离线 MoveIt `welding_tcp` overlay。Tool 2 是相对控制器 Tool0（物理法兰）的六点 TCP；当前 CR5 URDF 的 `Link6` 仅作名义法兰，控制器与模型 FK 的姿态相关误差另行研究。
 
+相贯管工件可用 `autoweld_operator` 工作台取景、重新拍照、提取焊缝并分段规划。已保存的 ROI 点云也可用虚拟摆放检查曲线、偏置和 CR5 运动学。几何标定未验收时，工作台保留相机系结果，仅开放模拟摆放。操作命令在 `order.txt` 第 5 节。
+
 ## 构建
 
 ```bash
 source /opt/ros/humble/setup.bash
 cd ~/autoweld_ws
-colcon build --packages-select autoweld_pneumatic_guard autoweld_calibration autoweld_camera autoweld_bringup
+colcon build --packages-up-to autoweld_operator autoweld_pneumatic_guard
 source install/setup.bash
 ```
 
