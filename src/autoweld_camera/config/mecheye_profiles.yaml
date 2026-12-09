@@ -14,6 +14,8 @@ profiles:
       # 2D 图曝光模式；Timed=固定曝光，exposure_time_ms 单位毫秒。
       exposure_mode: Timed
       exposure_time_ms: 900.0
+      gain_db: null             # 2D电子增益，0~16 dB；null保持当前设备值
+      sharpen_factor: null      # 2D锐化强度，0~5；可能增加噪声，null不改动
     scan_3d:
       # 3D 增益，单位 dB；未确认当前设备可调范围时保持 null。
       gain_db: null
@@ -34,7 +36,7 @@ profiles:
       image_2d_png: true       # 普通原始2D图片
       depth_tiff: true         # 原始深度图
       raw_ply: true            # 无纹理XYZ PLY，点坐标单位mm，算法主输入
-      textured_ply: false     # 带颜色/纹理PLY，可选且增加文件大小
+      textured_ply: true      # 带2D图像颜色的纹理PLY；与原始XYZ PLY一起保存，文件更大
       ros_pointcloud2: false  # 调试发布尚未实现，必须为false
       camera_snapshot: true   # 实际相机参数快照，必须为true
       manifest: true          # 本次任务清单和文件关联，必须为true
@@ -49,6 +51,8 @@ profiles:
     scan_2d:
       exposure_mode: null
       exposure_time_ms: null
+      gain_db: null
+      sharpen_factor: null
     scan_3d:
       gain_db: null
       exposure_sequence_ms: null
@@ -61,8 +65,8 @@ profiles:
     point_cloud:
       surface_smoothing: null
     outputs:
-      # 同 handeye 的输出含义；默认只保存主 PLY、快照和清单。
-      image_2d_png: false
+      # 保存原图与主 PLY，供焊缝提取在同次拍摄的照片上叠加路径。
+      image_2d_png: true
       depth_tiff: false
       raw_ply: true
       textured_ply: false
@@ -76,6 +80,8 @@ profiles:
     scan_2d:
       exposure_mode: null
       exposure_time_ms: null
+      gain_db: null
+      sharpen_factor: null
     scan_3d:
       gain_db: null
       exposure_sequence_ms: null

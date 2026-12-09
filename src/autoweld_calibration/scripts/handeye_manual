@@ -45,7 +45,8 @@ def main():
                        "lib/autoweld_calibration/handeye_sdk_capture"),
                    "--session-dir", str(session), "--profile-yaml", str(profile),
                    "--calibration-yaml", str(calibration), "--convention", "fixed_xyz_euler_deg",
-                   "--confirm-convention", "CONVENTION_INDEPENDENTLY_VERIFIED"]
+                   "--confirm-convention", "CONVENTION_INDEPENDENTLY_VERIFIED",
+                   "--pose-library", str(library)]
         print("Session:", session)
         print("Camera profile:", profile)
         print("Historical poses are references only; no robot motion is sent.")

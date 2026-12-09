@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import uuid
@@ -14,6 +15,8 @@ import uuid
 import yaml
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from autoweld_camera.profiles import load_profile, validate_capture_profile
+from autoweld_camera.preview_store import prune_preview_sessions
+from autoweld_camera.roi import EmptyROI, crop_ascii_xyz_ply, default_roi_path, load_3d_roi
 
 
 def sha256_file(path):
@@ -28,17 +31,38 @@ def main():
     parser = argparse.ArgumentParser(description="Capture 2D, depth and raw PLY into ~/pointdata")
     parser.add_argument("--profile", default="handeye", choices=("handeye", "welding_scan", "debug"))
     parser.add_argument("--output-root", type=Path, default=Path.home() / "pointdata")
+    parser.add_argument("--config", type=Path, help="profile YAML; defaults to the installed project config")
+    purpose = parser.add_mutually_exclusive_group()
+    purpose.add_argument("--preview", action="store_true", help="one SDK capture under output_root/preview; keep 10 managed sessions")
+    purpose.add_argument("--task", action="store_true", help="store a workpiece task under tasks/ with the selected exposure profile")
+    roi_options = parser.add_mutually_exclusive_group()
+    roi_options.add_argument("--roi", type=Path, help="override the saved default 3D ROI for this capture")
+    roi_options.add_argument("--no-roi", action="store_true", help="skip the saved default ROI for this capture")
     parser.add_argument("--dry-run", action="store_true", help="validate command without connecting or writing")
     args = parser.parse_args()
     try:
-        config = Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml"
+        config = (args.config.expanduser().resolve() if args.config else
+                  Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml")
         profile = validate_capture_profile(load_profile(config, args.profile))
+        if args.preview and not profile["outputs"]["raw_ply"]:
+            raise ValueError("preview requires outputs.raw_ply=true")
+        default_roi = default_roi_path(args.output_root.expanduser(), profile["camera"]["serial"], args.profile)
+        roi_source = args.roi
+        if roi_source is None and not args.no_roi and os.path.lexists(default_roi):
+            roi_source = default_roi
+        roi_source = roi_source.expanduser().resolve(strict=True) if roi_source else None
+        bounds_mm = (load_3d_roi(roi_source, profile["camera"]["serial"], args.profile)
+                     if roi_source else None)
+        if bounds_mm and not profile["outputs"]["raw_ply"]:
+            raise ValueError("ROI capture requires outputs.raw_ply=true")
         root = args.output_root.expanduser()
         if not root.is_absolute():
             raise ValueError("--output-root must be absolute")
         root = root.resolve()
-        task_id = ("handeye_" if args.profile == "handeye" else "task_") + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
-        parent = root / ("calibration" if args.profile == "handeye" else "tasks")
+        calibration_capture = args.profile == "handeye" and not args.task
+        task_id = ("preview_" if args.preview else
+                   "handeye_" if calibration_capture else "task_") + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
+        parent = root / ("preview" if args.preview else "calibration" if calibration_capture else "tasks")
         session = parent / task_id
         binary = Path(get_package_prefix("autoweld_camera")) / "lib/autoweld_camera/camera_validation_once"
         command = [str(binary), "--config", str(config), "--capture", "--output-dir",
@@ -46,6 +70,8 @@ def main():
         if args.dry_run:
             print("DRY RUN: no camera connection or files created")
             print("Would save to:", session)
+            if roi_source:
+                print("Would crop raw PLY using:", roi_source)
             return 0
         parent.mkdir(parents=True, exist_ok=True)
         lock = Path(f"/tmp/autoweld_camera_sdk_{os.getuid()}.lock").open("a+")
@@ -60,6 +86,12 @@ def main():
                     "frame": "camera", "point_cloud_unit": "mm", "requested_outputs": profile["outputs"],
                     "profile_config": str(config), "profile_snapshot": str(profile_snapshot),
                     "status": "incomplete"}
+        if args.preview:
+            manifest.update(purpose="sdk_preview", managed_by="autoweld_camera")
+        if roi_source:
+            manifest["roi_snapshot"] = str(session / "roi_3d.yaml")
+            if not args.preview:
+                manifest["roi_source"] = str(roi_source)
 
         def save_manifest():
             temporary = session / "manifest.yaml.tmp"
@@ -70,6 +102,10 @@ def main():
         profile_temporary = session / "profile_snapshot.yaml.tmp"
         profile_temporary.write_text(yaml.safe_dump(profile, allow_unicode=True, sort_keys=False), encoding="utf-8")
         profile_temporary.replace(profile_snapshot)
+        if roi_source:
+            roi_snapshot = session / "roi_3d.yaml"
+            shutil.copyfile(roi_source, roi_snapshot)
+            bounds_mm = load_3d_roi(roi_snapshot, profile["camera"]["serial"], args.profile)
         result = subprocess.run(command, check=False)
         if result.returncode:
             manifest["error"] = f"camera_validation_once exited with {result.returncode}"
@@ -84,6 +120,17 @@ def main():
             manifest["error"] = "capture returned success but required files are missing or empty"
             save_manifest()
             raise RuntimeError(manifest["error"])
+        if bounds_mm:
+            roi_ply = session / "process" / "roi_pointcloud.ply"
+            required.append(roi_snapshot)
+            try:
+                manifest["roi_point_count"] = crop_ascii_xyz_ply(raw / "pointcloud.ply", roi_ply, bounds_mm)
+                required.append(roi_ply)
+            except EmptyROI as error:
+                manifest.update(roi_point_count=0, roi_status="empty", error=str(error))
+                if not args.preview:
+                    save_manifest()
+                    raise
         manifest["status"] = "complete_capture_only_feature_unverified"
         manifest["files"] = {path.name: {"path": str(path), "bytes": path.stat().st_size,
                                          "sha256": sha256_file(path)} for path in required}
@@ -93,8 +140,21 @@ def main():
         print("Capture directory:", session)
         if profile["outputs"]["raw_ply"]:
             print("Raw PLY:", raw / "pointcloud.ply")
+        if bounds_mm and manifest["roi_point_count"]:
+            print("ROI PLY:", session / "process" / "roi_pointcloud.ply")
+        if args.preview:
+            removed = prune_preview_sessions(parent, keep=10)
+            print("Preview retention: kept newest 10 managed sessions; removed", len(removed))
+            for old in removed:
+                print("Removed old preview:", old)
         return 0
     except (ValueError, OSError, RuntimeError) as error:
+        if args.preview and "session" in locals() and session.is_dir():
+            try:
+                for old in prune_preview_sessions(parent, keep=10):
+                    print("Removed old preview:", old)
+            except (OSError, ValueError) as cleanup_error:
+                print(f"preview retention warning: {cleanup_error}", file=sys.stderr)
         print(f"camera_capture: {error}", file=sys.stderr)
         return 1
 

@@ -1,0 +1,42 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: base_link
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Value: true
+    - Class: moveit_rviz_plugin/PlanningScene
+      Name: Planning scene
+      Planning Scene Topic: /monitored_planning_scene
+      Robot Description: robot_description
+      Value: true
+    - Class: moveit_rviz_plugin/Trajectory
+      Name: Reviewed trajectory
+      Robot Description: robot_description
+      Trajectory Topic: /display_planned_path
+      # 逐点显示，避免短时间间隔在渲染帧内跳过大量采样点；仅影响预览。
+      State Display Time: 0.035s
+      Loop Animation: true
+      Interrupt Display: true
+      Show Robot Visual: true
+      Color Enabled: true
+      Robot Color: 34; 197; 167
+      Robot Alpha: 1
+      Value: true
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.8
+      Focal Point: {X: 0.15, Y: 0.0, Z: 0.44}
+      Pitch: 0.5
+      Yaw: -0.65
+  Value: true
+Window Geometry:
+  Width: 1100
+  Height: 740

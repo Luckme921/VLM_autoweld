@@ -92,6 +92,8 @@ YAML::Node inspect(Camera& camera, const mmind::eye::CameraInfo& info)
     };
     read_enum("Scan2DExposureMode", "scan_2d", "exposure_mode");
     read_float("Scan2DExposureTime", "scan_2d", "exposure_time_ms");
+    read_float("Scan2DGain", "scan_2d", "gain_db");
+    read_float("Scan2DSharpenFactor", "scan_2d", "sharpen_factor");
     read_float("Scan3DGain", "scan_3d", "gain_db");
     std::vector<double> exposure_sequence;
     const auto exposure_status = user_set.getFloatArrayValue("Scan3DExposureSequence", exposure_sequence);
@@ -157,7 +159,14 @@ void capture_once(Camera& camera, YAML::Node snapshot, const fs::path& output_di
     }
     snapshot["mapping_note"] = "2D pixels and depth/PLY points are NOT index-aligned; use SDK mapping API";
 
-    const auto enabled = [&](const char* key) { return !outputs || outputs[key].as<bool>(); };
+    // A direct validation capture has no output profile: keep its required raw
+    // products enabled without indexing an undefined yaml-cpp node.
+    const bool default_outputs = !outputs.IsDefined() || outputs.IsNull();
+    const auto enabled = [&](const char* key) {
+        if (default_outputs) return std::string(key) != "textured_ply";
+        const auto value = outputs[key];
+        return value.IsDefined() && !value.IsNull() && value.as<bool>();
+    };
     const fs::path image_tmp = output_dir / "image_2d.tmp.png";
     const fs::path depth_tmp = output_dir / "depth.tmp.tiff";
     const fs::path cloud_tmp = output_dir / "pointcloud.tmp.ply";
@@ -171,7 +180,7 @@ void capture_once(Camera& camera, YAML::Node snapshot, const fs::path& output_di
     if (enabled("raw_ply"))
         require_ok(frame.frame3D().saveUntexturedPointCloud(mmind::eye::FileFormat::PLY,
                                                             cloud_tmp.string()), "save raw PLY");
-    if (outputs && enabled("textured_ply"))
+    if (enabled("textured_ply"))
         require_ok(frame.saveTexturedPointCloud(mmind::eye::FileFormat::PLY,
                                                 textured_tmp.string()), "save textured PLY");
     const auto commit = [&](const fs::path& temporary, const fs::path& final, const char* key,
@@ -205,7 +214,7 @@ void capture_once(Camera& camera, YAML::Node snapshot, const fs::path& output_di
     if (enabled("image_2d_png")) commit(image_tmp, output_dir / "image_2d.png", "image_2d", false);
     if (enabled("depth_tiff")) commit(depth_tmp, output_dir / "depth.tiff", "depth", false);
     if (enabled("raw_ply")) commit(cloud_tmp, output_dir / "pointcloud.ply", "pointcloud", true);
-    if (outputs && enabled("textured_ply"))
+    if (enabled("textured_ply"))
         commit(textured_tmp, output_dir / "textured_pointcloud.ply", "textured_pointcloud", true);
     snapshot["status"] = "capture_only_feature_unverified";
     write_yaml_new(output_dir / "camera_snapshot.yaml", snapshot);
@@ -310,6 +319,8 @@ void apply_profile(Camera& camera, const mmind::eye::CameraInfo& info,
     };
     set_enum(profile["scan_2d"]["exposure_mode"], "Scan2DExposureMode", "scan_2d", "exposure_mode");
     set_float(profile["scan_2d"]["exposure_time_ms"], "Scan2DExposureTime", "scan_2d", "exposure_time_ms");
+    set_float(profile["scan_2d"]["gain_db"], "Scan2DGain", "scan_2d", "gain_db");
+    set_float(profile["scan_2d"]["sharpen_factor"], "Scan2DSharpenFactor", "scan_2d", "sharpen_factor");
     set_float(profile["scan_3d"]["gain_db"], "Scan3DGain", "scan_3d", "gain_db");
     set_enum(profile["projector"]["fringe_coding_mode"], "ProjectorFringeCodingMode", "projector", "fringe_coding_mode");
     const auto exposure_node = profile["scan_3d"]["exposure_sequence_ms"];

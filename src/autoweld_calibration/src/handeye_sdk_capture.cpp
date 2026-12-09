@@ -8,6 +8,9 @@
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/calib3d.hpp>
+#include <opencv2/features2d.hpp>
 #include <yaml-cpp/yaml.h>
 #include <nlohmann/json.hpp>
 
@@ -19,6 +22,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -31,6 +35,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -41,6 +46,151 @@ static void require_ok(const mmind::eye::ErrorStatus& status, const std::string&
 {
   if (!status.isOK())
     throw std::runtime_error(operation + ": code=" + std::to_string(status.errorCode) + " " + status.errorDescription);
+}
+
+struct BoardView {
+  bool complete = false;
+  int bright_circle_candidates = 0;
+  std::vector<cv::Point2f> centers;
+  std::string reason;
+};
+
+static BoardView inspect_complete_cgb020(const cv::Mat& color)
+{
+  BoardView result;
+  if (color.empty()) {
+    result.reason = "empty 2D image";
+    return result;
+  }
+  cv::Mat gray, normalized;
+  if (color.channels() == 3) cv::cvtColor(color, gray, cv::COLOR_BGR2GRAY);
+  else if (color.channels() == 1) gray = color;
+  else throw std::runtime_error("unsupported 2D image channel count");
+  cv::normalize(gray, normalized, 0, 255, cv::NORM_MINMAX);
+  cv::SimpleBlobDetector::Params params;
+  params.filterByColor = true;
+  params.blobColor = 255;
+  params.filterByArea = true;
+  params.minArea = 1500;
+  params.maxArea = 30000;
+  params.filterByCircularity = true;
+  params.minCircularity = 0.7f;
+  params.filterByConvexity = false;
+  params.filterByInertia = false;
+  const auto detector = cv::SimpleBlobDetector::create(params);
+  std::vector<cv::KeyPoint> blobs;
+  detector->detect(normalized, blobs);
+  result.bright_circle_candidates = static_cast<int>(blobs.size());
+  bool found = cv::findCirclesGrid(normalized, cv::Size(4, 5), result.centers,
+                                   cv::CALIB_CB_ASYMMETRIC_GRID, detector);
+  if (!found || result.centers.size() != 20) {
+    result.centers.clear();
+    found = cv::findCirclesGrid(normalized, cv::Size(4, 5), result.centers,
+                                cv::CALIB_CB_ASYMMETRIC_GRID | cv::CALIB_CB_CLUSTERING, detector);
+  }
+  // CGB-020 has three cross-marked discs. Blob circularity can discard them
+  // even when all 20 white discs are fully visible. Use connected components
+  // as a conservative visual fallback; SDK recognition is still required.
+  if (!found || result.centers.size() != 20) {
+    cv::Mat thresholded, labels, stats, centroids;
+    const double otsu = cv::threshold(gray, thresholded, 0, 255,
+                                      cv::THRESH_BINARY | cv::THRESH_OTSU);
+    cv::threshold(gray, thresholded, std::max(40.0, otsu), 255, cv::THRESH_BINARY);
+    const int count = cv::connectedComponentsWithStats(thresholded, labels, stats, centroids);
+    const double area_scale = static_cast<double>(gray.cols) * gray.rows / (2400.0 * 1800.0);
+    std::vector<double> areas;
+    std::vector<cv::Point2f> component_centers;
+    for (int i = 1; i < count; ++i) {
+      const double area = stats.at<int>(i, cv::CC_STAT_AREA);
+      const int width = stats.at<int>(i, cv::CC_STAT_WIDTH);
+      const int height = stats.at<int>(i, cv::CC_STAT_HEIGHT);
+      const int left = stats.at<int>(i, cv::CC_STAT_LEFT);
+      const int top = stats.at<int>(i, cv::CC_STAT_TOP);
+      if (area <= 2000.0 * area_scale || area >= 20000.0 * area_scale ||
+          width < 1 || height < 1 ||
+          static_cast<double>(width) / height < 0.65 ||
+          static_cast<double>(width) / height > 1.55 ||
+          left < 20 || top < 20 || left + width >= gray.cols - 20 ||
+          top + height >= gray.rows - 20) continue;
+      const float x = static_cast<float>(centroids.at<double>(i, 0));
+      const float y = static_cast<float>(centroids.at<double>(i, 1));
+      if (x < 20 || y < 20 || x >= gray.cols - 20 || y >= gray.rows - 20) continue;
+      areas.push_back(area);
+      component_centers.emplace_back(x, y);
+    }
+    result.bright_circle_candidates = static_cast<int>(component_centers.size());
+    if (component_centers.size() == 20) {
+      const auto [smallest, largest] = std::minmax_element(areas.begin(), areas.end());
+      if (*largest / *smallest <= 2.2) {
+        result.centers = std::move(component_centers);
+        found = true;
+        result.reason = "20 bright disc components; SDK recognition must also succeed";
+      }
+    }
+  }
+  result.complete = found && result.centers.size() == 20;
+  if (result.complete) {
+    for (const auto& center : result.centers) {
+      if (center.x < 20 || center.y < 20 ||
+          center.x >= color.cols - 20 || center.y >= color.rows - 20) {
+        result.complete = false;
+        result.reason = "circle center too close to image border";
+        break;
+      }
+    }
+    if (result.complete) {
+      std::vector<double> nearest;
+      nearest.reserve(result.centers.size());
+      for (size_t i = 0; i < result.centers.size(); ++i) {
+        double distance = std::numeric_limits<double>::infinity();
+        for (size_t j = 0; j < result.centers.size(); ++j) {
+          if (i == j) continue;
+          distance = std::min(distance, cv::norm(result.centers[i] - result.centers[j]));
+        }
+        nearest.push_back(distance);
+      }
+      std::sort(nearest.begin(), nearest.end());
+      const double spacing = nearest[nearest.size() / 2];
+      const auto bounds_x = std::minmax_element(result.centers.begin(), result.centers.end(),
+        [](const cv::Point2f& a, const cv::Point2f& b) { return a.x < b.x; });
+      const auto bounds_y = std::minmax_element(result.centers.begin(), result.centers.end(),
+        [](const cv::Point2f& a, const cv::Point2f& b) { return a.y < b.y; });
+      const double minimum_margin = std::min({static_cast<double>(bounds_x.first->x),
+        color.cols - static_cast<double>(bounds_x.second->x),
+        static_cast<double>(bounds_y.first->y),
+        color.rows - static_cast<double>(bounds_y.second->y)});
+      // This checks space for the physical board outside the outermost discs,
+      // not just whether all disc centers happen to be inside the image.
+      if (!std::isfinite(spacing) || spacing <= 0 || minimum_margin < 1.25 * spacing) {
+        result.complete = false;
+        result.reason = "board outer margin too small; entire board may be clipped";
+      }
+    }
+  } else {
+    result.reason = "20 complete bright discs not detected; SDK sample not attempted";
+  }
+  return result;
+}
+
+static BoardView inspect_complete_cgb020(const mmind::eye::Color2DImage& image)
+{
+  if (image.width() <= 0 || image.height() <= 0) return {};
+  const cv::Mat color(image.height(), image.width(), CV_8UC3,
+                      const_cast<void*>(static_cast<const void*>(image.data())));
+  return inspect_complete_cgb020(color);
+}
+
+static void save_board20_check(const fs::path& path,
+                               const mmind::eye::Color2DImage& image,
+                               const BoardView& board)
+{
+  const cv::Mat color(image.height(), image.width(), CV_8UC3,
+                      const_cast<void*>(static_cast<const void*>(image.data())));
+  cv::Mat annotated = color.clone();
+  if (board.complete)
+    cv::drawChessboardCorners(annotated, cv::Size(4, 5), board.centers, true);
+  if (!cv::imwrite(path.string(), annotated))
+    throw std::runtime_error("cannot save board20 check image: " + path.string());
 }
 
 static std::string now_utc()
@@ -333,7 +483,24 @@ private:
 
 int main(int argc, char** argv)
 {
+  if (argc == 3 && std::string(argv[1]) == "--check-board-image") {
+    const cv::Mat image = cv::imread(argv[2], cv::IMREAD_COLOR);
+    const auto board = inspect_complete_cgb020(image);
+    std::cout << "complete_20_circle_grid=" << (board.complete ? "true" : "false")
+              << " bright_circle_candidates=" << board.bright_circle_candidates
+              << " reason=" << board.reason << '\n';
+    return board.complete ? 0 : 2;
+  }
   if (argc == 2 && std::string(argv[1]) == "--self-test") {
+    cv::Mat complete_board = cv::Mat::zeros(550, 600, CV_8UC3);
+    for (int row = 0; row < 5; ++row)
+      for (int column = 0; column < 4; ++column)
+        cv::circle(complete_board, cv::Point(120 + 90*column + 45*(row % 2), 110 + 70*row),
+                   25, cv::Scalar(255, 255, 255), cv::FILLED);
+    if (!inspect_complete_cgb020(complete_board).complete) return 1;
+    if (inspect_complete_cgb020(complete_board(cv::Rect(0, 0, 600, 440))).complete) return 1;
+    cv::circle(complete_board, cv::Point(120, 110), 28, cv::Scalar(0, 0, 0), cv::FILLED);
+    if (inspect_complete_cgb020(complete_board).complete) return 1;
     const Pose example{-62.5055, -339.3638, 521.2677, -94.6331, 1.0131, -177.1989};
     const Quaternion q = to_quaternion(example, "fixed_xyz_euler_deg");
     const Quaternion expected{0.023067, -0.011975, 0.735009, -0.677559};
@@ -356,18 +523,19 @@ int main(int argc, char** argv)
     return 0;
   }
   // Intentionally strict: no connection without all arguments and an explicit convention acknowledgment.
-  if (argc != 11 || std::string(argv[1]) != "--session-dir" || std::string(argv[3]) != "--profile-yaml" ||
+  if (argc != 13 || std::string(argv[1]) != "--session-dir" || std::string(argv[3]) != "--profile-yaml" ||
       std::string(argv[5]) != "--calibration-yaml" || std::string(argv[7]) != "--convention" ||
-      std::string(argv[9]) != "--confirm-convention") {
+      std::string(argv[9]) != "--confirm-convention" || std::string(argv[11]) != "--pose-library") {
     std::cerr << "Usage: handeye_sdk_capture --session-dir NEW_DIR --profile-yaml FILE "
                  "--calibration-yaml FILE "
                  "--convention fixed_xyz_euler_deg|rotation_vector_deg "
-                 "--confirm-convention CONVENTION_INDEPENDENTLY_VERIFIED\n";
+                 "--confirm-convention CONVENTION_INDEPENDENTLY_VERIFIED --pose-library DIR\n";
     return 2;
   }
   const fs::path session_dir = argv[2];
   const fs::path profile_path = argv[4];
   const fs::path calibration_path = argv[6];
+  const fs::path pose_library = argv[12];
   const std::string convention = argv[8];
   if (std::string(argv[10]) != "CONVENTION_INDEPENDENTLY_VERIFIED" ||
       (convention != "fixed_xyz_euler_deg" && convention != "rotation_vector_deg")) {
@@ -510,12 +678,137 @@ int main(int argc, char** argv)
     save_json(session_dir / "session.json", session);
     std::cout << "AutoWeld Hand-Eye Calibration: camera and read-only robot connected; board CGB-020.\n"
               << "Move only with your own MoveIt session; keep the board fixed. Target: 20 valid poses.\n";
+    int preview_index = 0;
+    std::string selected_reference_session;
     for (;;) {
-      std::cout << "Sample " << accepted_count(session)+1 << "/20. Enter=capture; v=view; k=coverage; c=calculate; q=quit > " << std::flush;
+      std::cout << "Accepted " << accepted_count(session) << "/20; next attempt "
+                << session["samples"].size()+1
+                << ". v=preview; Enter=capture; h=history; s=select session; r=replay pose; k=coverage; c=calculate; q=quit > " << std::flush;
       std::string command;
       if (!std::getline(std::cin, command) || command == "q") break;
-      if (command == "v") {
+      if (command == "l") {
         std::cout << session["samples"].dump(2) << '\n';
+        continue;
+      }
+      if (command == "h") {
+        if (!fs::exists(pose_library)) {
+          std::cout << "No historical pose references yet. No robot motion is sent.\n";
+          continue;
+        }
+        int shown = 0;
+        for (const auto& item : fs::directory_iterator(pose_library)) {
+          if (!item.is_directory() || !fs::is_regular_file(item.path() / "pose.json")) continue;
+          try {
+            std::ifstream stream(item.path() / "pose.json");
+            const json reference = json::parse(stream);
+            if (reference.value("detection_status", "") != "accepted_reference_only_not_a_new_sample") continue;
+            const std::string source_session = fs::path(reference.at("source_session").get<std::string>()).filename().string();
+            if (!selected_reference_session.empty() && source_session != selected_reference_session) continue;
+            std::cout << "session=" << source_session << " ";
+            std::cout << reference.at("pose_id").get<std::string>()
+                      << " joints_deg=" << reference.at("actual_joint_angles_deg")
+                      << " Tool0=" << reference.at("robot_raw_xyz_mm_rx_ry_rz_deg")
+                      << " image=" << reference.at("reference_image") << '\n';
+            ++shown;
+          } catch (const std::exception& error) {
+            std::cout << "Invalid historical reference " << item.path() << ": " << error.what() << '\n';
+          }
+        }
+        if (!shown) std::cout << "No valid historical pose references. No robot motion is sent.\n";
+        continue;
+      }
+      if (command == "s") {
+        if (!selected_reference_session.empty()) {
+          std::cout << "Reference session is locked to " << selected_reference_session << " for this run.\n";
+          continue;
+        }
+        std::cout << "Exact previous session ID (see h; blank cancels): " << std::flush;
+        std::string chosen;
+        if (!std::getline(std::cin, chosen) || chosen.empty()) continue;
+        if (!std::regex_match(chosen, std::regex("[A-Za-z0-9_-]{1,80}"))) {
+          std::cout << "Invalid session ID.\n"; continue;
+        }
+        bool found = false;
+        if (fs::exists(pose_library)) for (const auto& item : fs::directory_iterator(pose_library)) {
+          if (!item.is_directory() || !fs::is_regular_file(item.path() / "pose.json")) continue;
+          try {
+            std::ifstream stream(item.path() / "pose.json");
+            const json reference = json::parse(stream);
+            if (reference.value("detection_status", "") == "accepted_reference_only_not_a_new_sample" &&
+                fs::path(reference.at("source_session").get<std::string>()).filename() == chosen &&
+                reference.value("camera_serial", "") == serial && reference.value("board_model", "") == "CGB_20") {
+              found = true; break;
+            }
+          } catch (const std::exception&) {}
+        }
+        if (!found) { std::cout << "No matching historical session for this camera and board.\n"; continue; }
+        selected_reference_session = chosen;
+        session["replay_reference_session_id"] = chosen;
+        save_json(session_dir / "session.json", session);
+        std::cout << "Locked historical session: " << chosen << ". Only its poses may be replayed.\n";
+        continue;
+      }
+      if (command == "v") {
+        const fs::path preview_dir = session_dir / "previews" /
+          ("preview_" + std::to_string(++preview_index));
+        fs::create_directories(preview_dir);
+        json preview = {{"timestamp_utc", now_utc()}, {"status", "incomplete"},
+                        {"counted_for_solver", false}, {"sdk_add_called", false},
+                        {"image_note", "raw capture2D and SDK testRecognition are separate captures"}};
+        const Pose first_pose = get_tool0(node, client);
+        const Pose first_joint = get_angles(node, angle_client);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const Pose pose = get_tool0(node, client);
+        const Pose joints = get_angles(node, angle_client);
+        preview["robot_raw_xyz_mm_rx_ry_rz_deg"] = pose;
+        preview["actual_joint_angles_deg"] = joints;
+        if (!stationary(first_pose, pose, first_joint, joints, convention)) {
+          preview["status"] = "robot_not_stationary";
+          save_json(preview_dir / "preview.json", preview);
+          std::cout << "Preview stopped: robot not stationary; no sample added.\n";
+          continue;
+        }
+        motion_monitor.begin(joints);
+        mmind::eye::Frame2D raw_frame;
+        const auto raw_status = camera.capture2D(raw_frame);
+        mmind::eye::Color2DImage recognized;
+        mmind::eye::ErrorStatus test_status(
+          mmind::eye::ErrorStatus::MMIND_STATUS_NO_DATA_ERROR, "2D capture failed");
+        if (raw_status.isOK() && !raw_frame.isEmpty()) {
+          const auto raw_image = raw_frame.getColorImage();
+          save_image(preview_dir / "raw_2d.png", raw_image);
+          preview["raw_2d_image"] = (preview_dir / "raw_2d.png").string();
+          const auto board = inspect_complete_cgb020(raw_image);
+          preview["complete_20_circle_grid"] = board.complete;
+          preview["bright_circle_candidates"] = board.bright_circle_candidates;
+          preview["board_check_reason"] = board.reason;
+          save_board20_check(preview_dir / "board20_check.png", raw_image, board);
+          preview["board20_check_image"] = (preview_dir / "board20_check.png").string();
+          test_status = calibration.testRecognition(camera, recognized);
+        }
+        preview["recognition_error_code"] = test_status.errorCode;
+        preview["recognition_error_description"] = test_status.errorDescription;
+        const Pose after_pose = get_tool0(node, client);
+        const Pose after_joints = get_angles(node, angle_client);
+        preview["robot_raw_after_preview"] = after_pose;
+        preview["joint_angles_after_preview_deg"] = after_joints;
+        preview["joint_monitor"] = motion_monitor.finish();
+        const bool still = stationary(pose, after_pose, joints, after_joints, convention) &&
+                           preview["joint_monitor"]["stationary"].get<bool>();
+        if (!recognized.isEmpty()) {
+          save_image(preview_dir / "recognition.png", recognized);
+          preview["recognition_image"] = (preview_dir / "recognition.png").string();
+        }
+        preview["status"] = !still ? "robot_moved_during_preview" :
+          (test_status.isOK() && !recognized.isEmpty()
+            ? "sdk_recognized_operator_inspect_image"
+            : "sdk_board_not_recognized");
+        save_json(preview_dir / "preview.json", preview);
+        std::cout << "Preview: " << preview["status"]
+                  << "; bright-circle candidates=" << preview.value("bright_circle_candidates", 0)
+                  << "; images: " << preview_dir
+                  << "; accepted samples: " << accepted_count(session) << "/20. "
+                  << "SDK recognition controls acceptance; inspect its image. Enter takes a NEW image.\n";
         continue;
       }
       if (command == "k") {
@@ -577,8 +870,35 @@ int main(int argc, char** argv)
         save_yaml_new(session_dir / "candidate.yaml", candidate);
         session["sdk_state"] = "solved_not_resumable";
         save_json(session_dir / "session.json", session);
-        std::cout << "Raw candidate saved; independent validation required.\n";
+        std::cout << "Raw candidate saved: " << (session_dir / "candidate.yaml") << '\n'
+                  << "SDK raw [x,y,z m, qW,qX,qY,qZ]: " << output.toString() << '\n'
+                  << "Candidate only; direction and accuracy unverified. Do not use for robot motion.\n";
         break;
+      }
+      if (command == "r") {
+        if (selected_reference_session.empty()) {
+          std::cout << "Select exactly one historical session with s first; no replay requested.\n";
+          continue;
+        }
+        std::cout << "Historical pose ID (h lists references; blank cancels): " << std::flush;
+        std::string pose_id;
+        if (!std::getline(std::cin, pose_id) || pose_id.empty()) continue;
+        const fs::path helper = fs::path(argv[0]).parent_path() / "handeye_replay_pose";
+        const pid_t child = fork();
+        if (child == 0) {
+          execl(helper.c_str(), helper.c_str(), pose_id.c_str(), "--library", pose_library.c_str(),
+                "--reference-session", selected_reference_session.c_str(),
+                "--execute", static_cast<char*>(nullptr));
+          _exit(127);
+        }
+        if (child < 0) { std::cout << "Could not launch replay helper.\n"; continue; }
+        int status = 0;
+        if (waitpid(child, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+          std::cout << "Replay cancelled or failed; no camera sample added.\n";
+          continue;
+        }
+        std::cout << "Pose reached. Check camera view with v, then press Enter to capture a NEW sample.\n";
+        continue;
       }
       if (!command.empty()) { std::cout << "Unknown command\n"; continue; }
       const int index = session["samples"].size() + 1;
@@ -598,7 +918,7 @@ int main(int argc, char** argv)
         session["samples"].back() = record;
         save_json(sample_dir / "sample.json", record);
         save_json(session_dir / "session.json", session);
-        std::cout << "sample " << index << ": " << reason << "; accepted " << accepted_count(session) << "\n";
+        std::cout << "attempt " << index << ": " << reason << "; accepted " << accepted_count(session) << "/20\n";
       };
       const Pose first_pose = get_tool0(node, client);
       const Pose first_joint = get_angles(node, angle_client);
@@ -640,9 +960,18 @@ int main(int argc, char** argv)
       record["raw_2d_error_code"] = raw_status.errorCode;
       record["raw_2d_error_description"] = raw_status.errorDescription;
       if (raw_status.isOK() && !raw_frame.isEmpty()) {
-        save_image(sample_dir / "raw_2d_before_sdk_add.png", raw_frame.getColorImage());
+        const auto raw_image = raw_frame.getColorImage();
+        save_image(sample_dir / "raw_2d_before_sdk_add.png", raw_image);
         record["raw_2d_image"] = (sample_dir / "raw_2d_before_sdk_add.png").string();
         record["raw_2d_note"] = "separate capture2D call before SDK add; not the exact addPoseAndDetect image";
+        const auto board = inspect_complete_cgb020(raw_image);
+        record["complete_20_circle_grid_precheck"] = board.complete;
+        record["bright_circle_candidates_precheck"] = board.bright_circle_candidates;
+        record["board_check_reason"] = board.reason;
+        save_board20_check(sample_dir / "board20_check.png", raw_image, board);
+        record["board20_check_image"] = (sample_dir / "board20_check.png").string();
+        // Diagnostic only. The vendor SDK decides whether this board pose is
+        // recognized; our heuristic must never override its result.
       }
       mmind::eye::ErrorStatus test_status(
         mmind::eye::ErrorStatus::MMIND_STATUS_NO_DATA_ERROR, "not run because raw 2D capture failed");
@@ -707,6 +1036,15 @@ int main(int argc, char** argv)
       if (!image.isEmpty()) {
         save_image(sample_dir / "sdk_recognition.png", image);
         record["sdk_recognition_image"] = (sample_dir / "sdk_recognition.png").string();
+      }
+      if (!status.isOK()) {
+        if (mode_after != mode_before ||
+            !stationary(sdk_pose_raw, pose_after, sdk_joints_before, joints_after, convention) ||
+            !record["sdk_joint_monitor"]["stationary"].get<bool>())
+          throw std::runtime_error("robot moved or feedback failed during rejected SDK add; solver state uncertain");
+        record["counted_for_solver"] = false;
+        finish("failed_sdk_add_pose_retryable");
+        continue;
       }
       if (!sdk_sample_acceptable(status.isOK(), !image.isEmpty(), mode_after == mode_before,
           stationary(sdk_pose_raw, pose_after, sdk_joints_before, joints_after, convention),

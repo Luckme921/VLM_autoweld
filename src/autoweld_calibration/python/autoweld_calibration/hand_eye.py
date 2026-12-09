@@ -335,6 +335,7 @@ def promote(config_path, session_path, candidate_path, report_path, direction, c
             "quaternion_xyzw": q,
             "homogeneous_matrix": transform,
             "session_id": report["session_id"],
+            "camera_serial": _load(session_path).get("camera_serial"),
             "valid_validation_sample_count": len(report["validation_sample_indices"]),
             "validation_rms_error_m": chosen["rms_error_m"],
             "validation_max_error_m": chosen["max_error_m"],

@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Plan a historical joint pose; robot execution requires explicit per-pose consent."""
+
+import argparse
+import math
+from pathlib import Path
+import sys
+
+from autoweld_calibration.replay import load_reference
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pose_id")
+    parser.add_argument("--reference-session", required=True, help="exact source hand-eye session ID; prevents mixing poses")
+    parser.add_argument("--library", type=Path, default=Path.home() / "pointdata/calibration/pose_library")
+    parser.add_argument("--dry-run", action="store_true", help="validate record/image only; no ROS connection")
+    parser.add_argument("--execute", action="store_true", help="offer execution after RViz plan and explicit confirmation")
+    parser.add_argument("--speed", type=float, default=0.02, help="MoveIt velocity/acceleration scale; independent of RViz slider")
+    args = parser.parse_args()
+    if not math.isfinite(args.speed) or not 0 < args.speed <= 0.1:
+        parser.error("--speed must be > 0 and <= 0.1")
+    try:
+        ref = load_reference(args.library, args.pose_id,
+                             reference_session=args.reference_session)
+        print("Historical reference:", args.pose_id)
+        print("Joint target (deg):", ref["actual_joint_angles_deg"])
+        print("Reference image:", ref["reference_image"])
+        print("Board location may have changed; this is not a new calibration sample.")
+        if args.dry_run:
+            return 0
+        return plan_and_optional_execute(ref, args.execute, args.speed)
+    except (OSError, ValueError, KeyError, TimeoutError) as error:
+        print(f"handeye_replay_pose: {error}", file=sys.stderr)
+        return 1
+
+
+def wait(node, future, timeout):
+    import rclpy
+    rclpy.spin_until_future_complete(node, future, timeout_sec=timeout)
+    if not future.done() or future.result() is None:
+        raise RuntimeError("ROS service/action timeout or failure")
+    return future.result()
+
+
+def plan_and_optional_execute(ref, execute, speed):
+    import rclpy
+    from rclpy.action import ActionClient
+    from dobot_msgs_v4.srv import GetAngle
+    from moveit_msgs.action import MoveGroup, ExecuteTrajectory
+    from moveit_msgs.msg import Constraints, JointConstraint, DisplayTrajectory
+
+    rclpy.init()
+    node = rclpy.create_node("autoweld_handeye_replay")
+    try:
+        angles = node.create_client(GetAngle, "/dobot_bringup_ros2/srv/GetAngle")
+        if not angles.wait_for_service(timeout_sec=5.0):
+            raise RuntimeError("GetAngle unavailable; robot driver must be running")
+        before = wait(node, angles.call_async(GetAngle.Request()), 5.0)
+        if before.res != 0:
+            raise RuntimeError(f"GetAngle rejected: {before.res}")
+        current = [float(x) for x in before.robot_return.strip("{}").split(",")]
+        if len(current) != 6 or not all(math.isfinite(x) for x in current):
+            raise RuntimeError("invalid actual joint angles")
+        move = ActionClient(node, MoveGroup, "/move_action")
+        if not move.wait_for_server(timeout_sec=10.0):
+            raise RuntimeError("MoveIt planning action unavailable")
+        constraints = Constraints()
+        for i, deg in enumerate(ref["actual_joint_angles_deg"], 1):
+            joint = JointConstraint()
+            joint.joint_name = f"joint{i}"
+            joint.position = math.radians(deg)
+            joint.tolerance_above = joint.tolerance_below = 0.001
+            joint.weight = 1.0
+            constraints.joint_constraints.append(joint)
+        goal = MoveGroup.Goal()
+        goal.request.group_name = "cr5_group"
+        goal.request.goal_constraints.append(constraints)
+        goal.request.allowed_planning_time = 5.0
+        goal.request.max_velocity_scaling_factor = speed
+        goal.request.max_acceleration_scaling_factor = speed
+        goal.planning_options.plan_only = True
+        handle = wait(node, move.send_goal_async(goal), 10.0)
+        if not handle.accepted:
+            raise RuntimeError("MoveIt rejected planning request")
+        result = wait(node, handle.get_result_async(), 30.0).result
+        if result.error_code.val != 1 or not result.planned_trajectory.joint_trajectory.points:
+            raise RuntimeError(f"MoveIt planning failed: {result.error_code.val}")
+        trajectory = result.planned_trajectory
+        last = trajectory.joint_trajectory.points[-1].time_from_start
+        planned_seconds = last.sec + last.nanosec / 1e9
+        if not 0 < planned_seconds < 100:
+            raise RuntimeError(f"trajectory duration {planned_seconds:.1f}s outside verified execution window; no execution")
+        publisher = node.create_publisher(DisplayTrajectory, "/display_planned_path", 10)
+        display = DisplayTrajectory()
+        display.model_id = "cr5_robot"
+        display.trajectory.append(trajectory)
+        for _ in range(5):
+            publisher.publish(display)
+            rclpy.spin_once(node, timeout_sec=0.2)
+        print(f"Plan displayed in existing RViz: scale={speed:.3f}, duration={planned_seconds:.1f}s. Inspect collisions, board visibility and cable clearance.")
+        if not execute:
+            print("Plan only: no robot motion. Use --execute for a separately confirmed run.")
+            return 0
+        phrase = f"EXECUTE {ref['pose_id']}"
+        if input(f"Type '{phrase}' to move this pose (anything else cancels): ").strip() != phrase:
+            print("Cancelled; no execution request sent.")
+            return 2
+        executor = ActionClient(node, ExecuteTrajectory, "/execute_trajectory")
+        if not executor.wait_for_server(timeout_sec=10.0):
+            raise RuntimeError("MoveIt execution unavailable")
+        execution_goal = ExecuteTrajectory.Goal()
+        execution_goal.trajectory = trajectory
+        execution = wait(node, executor.send_goal_async(execution_goal), 10.0)
+        if not execution.accepted:
+            raise RuntimeError("trajectory execution rejected")
+        completed = wait(node, execution.get_result_async(), 120.0).result
+        if completed.error_code.val != 1:
+            raise RuntimeError(f"trajectory execution failed: {completed.error_code.val}")
+        after = wait(node, angles.call_async(GetAngle.Request()), 5.0)
+        measured = [float(x) for x in after.robot_return.strip("{}").split(",")]
+        if after.res != 0 or len(measured) != 6 or not all(math.isfinite(x) for x in measured):
+            raise RuntimeError("invalid GetAngle after execution")
+        error = max(abs(a-b) for a, b in zip(measured, ref["actual_joint_angles_deg"]))
+        if error > 1.0:
+            raise RuntimeError(f"endpoint not confirmed: max joint error {error:.3f} deg")
+        print("Historical joint pose reached; recheck the board in the NEW session before capture.")
+        return 0
+    except RuntimeError as error:
+        print(f"handeye_replay_pose: {error}", file=sys.stderr)
+        return 1
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

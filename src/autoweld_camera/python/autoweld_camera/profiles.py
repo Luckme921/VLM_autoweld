@@ -26,6 +26,8 @@ PARAMETERS = {
     "scan_2d": {
         "exposure_mode": ("Scan2DExposureMode", "enum", {"Timed", "Auto", "HDR", "Flash"}),
         "exposure_time_ms": ("Scan2DExposureTime", "float", (0.1, 999.0)),
+        "gain_db": ("Scan2DGain", "float", (0.0, 16.0)),
+        "sharpen_factor": ("Scan2DSharpenFactor", "float", (0.0, 5.0)),
     },
     "scan_3d": {
         "gain_db": ("Scan3DGain", "float", (0.0, 16.0)),

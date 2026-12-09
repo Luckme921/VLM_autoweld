@@ -6,9 +6,45 @@ import pytest
 
 from autoweld_camera.profiles import load_profile, apply_profile, dump_profile
 from autoweld_camera.capture_service import capture_command
+from autoweld_camera.preview_store import prune_preview_sessions
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "config/mecheye_profiles.yaml"
+
+
+def test_ros_service_endpoint_does_not_conflict_with_parameter_name(monkeypatch):
+    from autoweld_camera.ros_backend import RosBackend
+    import autoweld_camera.ros_backend as ros_backend
+
+    class Request:
+        name = ""
+
+    class Service:
+        pass
+    Service.Request = Request
+
+    class Future:
+        def done(self): return True
+        def exception(self): return None
+        def result(self): return object()
+
+    class Client:
+        def wait_for_service(self, timeout_sec): return True
+        def call_async(self, request):
+            assert request.name == "Scan2DGain"
+            return Future()
+
+    class Node:
+        def create_client(self, service_type, endpoint):
+            assert endpoint == "/get_float_parameter"
+            return Client()
+
+    backend = RosBackend.__new__(RosBackend)
+    backend.node = Node()
+    backend.clients = {}
+    monkeypatch.setattr(ros_backend.rclpy, "spin_until_future_complete", lambda *args, **kwargs: None)
+    backend._call("get_float_parameter", Service, name="Scan2DGain")
+    assert len(backend.clients) == 1
 
 
 class FakeBackend:
@@ -16,6 +52,7 @@ class FakeBackend:
         self.camera = {"model": "Mech-Eye Welding", "serial": "WDM3525BA510C045", "ip": "192.168.5.6"}
         self.user_set = "default"
         self.parameters = {"Scan2DExposureMode": "Auto", "Scan2DExposureTime": 30.0,
+                           "Scan2DGain": 0.0, "Scan2DSharpenFactor": 0.0,
                            "Scan3DGain": 2.0, "PointCloudSurfaceSmoothing": "Off",
                            "Scan3DExposureSequence": [10.0], "ProjectorPowerLevel": "Normal",
                            "ProjectorFringeCodingMode": "Accurate",
@@ -47,6 +84,20 @@ def test_handeye_runtime_readback_and_serialization():
     assert yaml.safe_load(yaml.safe_dump(snapshot))["scan_2d"]["exposure_time_ms"] == 900.0
     assert snapshot["scan_3d"]["gain_db"] == 2.0
     assert snapshot["point_cloud"]["surface_smoothing"] == "Off"
+
+
+def test_optional_2d_gain_and_sharpen_are_validated_and_read_back(tmp_path):
+    source = yaml.safe_load(CONFIG.read_text())
+    source["profiles"]["handeye"]["scan_2d"].update(gain_db=3.0, sharpen_factor=1.5)
+    path = tmp_path / "profile.yaml"
+    path.write_text(yaml.safe_dump(source))
+    profile = load_profile(path, "handeye")
+    fake = FakeBackend()
+    fake.parameters.update(Scan2DGain=0.0, Scan2DSharpenFactor=0.0)
+    result = apply_profile(profile, fake)
+    assert result["actual"]["scan_2d.gain_db"] == 3.0
+    assert result["actual"]["scan_2d.sharpen_factor"] == 1.5
+    assert not fake.saved
 
 
 def test_null_tbd_profiles_never_write():
@@ -174,6 +225,10 @@ def test_capture_service_command_and_absolute_root():
     assert command[-4:] == ["--profile", "handeye", "--output-root", "/tmp/pointdata"]
     with pytest.raises(ValueError, match="absolute"):
         capture_command("/tmp/prefix", "handeye", "relative")
+    assert capture_command("/tmp/prefix", "handeye", "/tmp/pointdata", "/tmp/roi.yaml")[-2:] == [
+        "--roi", "/tmp/roi.yaml"]
+    with pytest.raises(ValueError, match="absolute"):
+        capture_command("/tmp/prefix", "handeye", "/tmp/pointdata", "relative_roi.yaml")
 
 
 def test_capture_dry_run_unique_path_without_output(tmp_path):
@@ -185,6 +240,32 @@ def test_capture_dry_run_unique_path_without_output(tmp_path):
     assert paths[0] != paths[1]
     assert all("/calibration/handeye_" in path for path in paths)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_preview_dry_run_does_not_create_data(tmp_path):
+    script = CONFIG.parents[1] / "scripts/camera_capture"
+    result = subprocess.run([sys.executable, str(script), "--profile", "handeye",
+                             "--config", str(CONFIG), "--output-root", str(tmp_path),
+                             "--preview", "--dry-run"], capture_output=True, text=True, check=True)
+    assert "preview_" in result.stdout
+    assert not (tmp_path / "preview").exists()
+
+
+def test_preview_retention_only_removes_managed_sessions(tmp_path):
+    root = tmp_path / "preview"
+    root.mkdir()
+    for number in range(12):
+        session = root / f"preview_{number:02d}"
+        session.mkdir()
+        (session / "manifest.yaml").write_text(yaml.safe_dump({
+            "task_id": session.name, "purpose": "sdk_preview", "managed_by": "autoweld_camera"}))
+    unrelated = root / "preview_private"
+    unrelated.mkdir()
+    (unrelated / "manifest.yaml").write_text("purpose: other\n")
+    removed = prune_preview_sessions(root)
+    assert [path.name for path in removed] == ["preview_01", "preview_00"]
+    assert unrelated.is_dir()
+    assert len([path for path in root.iterdir() if path.name.startswith("preview_")]) == 11
 
 
 def test_parser_rejects_bad_output_types(tmp_path):

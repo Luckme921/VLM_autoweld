@@ -20,13 +20,15 @@ def main():
             super().__init__("autoweld_camera")
             self.declare_parameter("profile", "handeye")
             self.declare_parameter("output_root", str(Path.home() / "pointdata"))
+            self.declare_parameter("roi_file", "")
             profile = self.get_parameter("profile").value
             root = self.get_parameter("output_root").value
+            roi_file = self.get_parameter("roi_file").value
             config = Path(get_package_share_directory("autoweld_camera")) / "config/mecheye_profiles.yaml"
             validate_capture_profile(load_profile(config, profile))
-            self.command = capture_command(get_package_prefix("autoweld_camera"), profile, root)
+            self.command = capture_command(get_package_prefix("autoweld_camera"), profile, root, roi_file)
             self.create_service(Trigger, "~/capture", self.capture)
-            self.get_logger().info(f"Ready; profile={profile}; output_root={root}; no camera connection until capture request")
+            self.get_logger().info(f"Ready; profile={profile}; output_root={root}; roi_file={roi_file or 'saved profile default if present'}; no camera connection until capture request")
 
         def capture(self, request, response):
             try:

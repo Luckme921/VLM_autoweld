@@ -20,22 +20,24 @@ class RosBackend:
         self.node.destroy_node()
         rclpy.shutdown()
 
-    def _call(self, name, service_type, **fields):
-        client = self.clients.setdefault(name, self.node.create_client(service_type, "/" + name))
+    def _call(self, endpoint, service_type, **fields):
+        if endpoint not in self.clients:
+            self.clients[endpoint] = self.node.create_client(service_type, "/" + endpoint)
+        client = self.clients[endpoint]
         if not client.wait_for_service(timeout_sec=3.0):
-            raise TimeoutError(f"camera service /{name} unavailable; start vendor node explicitly")
+            raise TimeoutError(f"camera service /{endpoint} unavailable; start vendor node explicitly")
         request = service_type.Request()
         for key, value in fields.items():
             setattr(request, key, value)
         future = client.call_async(request)
         rclpy.spin_until_future_complete(self.node, future, timeout_sec=10.0)
         if not future.done() or future.exception() is not None:
-            raise TimeoutError(f"camera service /{name} timed out or failed")
+            raise TimeoutError(f"camera service /{endpoint} timed out or failed")
         response = future.result()
         if response is None:
-            raise RuntimeError(f"camera service /{name} returned no response")
+            raise RuntimeError(f"camera service /{endpoint} returned no response")
         if hasattr(response, "error_code") and response.error_code != 0:
-            raise RuntimeError(f"camera service /{name}: {response.error_code} {response.error_description}")
+            raise RuntimeError(f"camera service /{endpoint}: {response.error_code} {response.error_description}")
         return response
 
     def identity(self):

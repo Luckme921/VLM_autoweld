@@ -1,8 +1,12 @@
 # Eye-In-Hand 人工引导标定与离线验证
 
-`handeye_manual` 是人工引导入口。操作者用 MoveIt 自己移动并停稳机器人，每按一次 Enter，程序读取控制器 Tool0 Pose、GetAngle、RobotMode，监测 `/joint_states`，使用 SDK 拍原始 2D、预检 CGB-020，并调用 `addPoseAndDetect`。程序不请求控制权、不使能、不发送运动。当前仅编译和离线测试，**尚未真机运行此新入口**。`handeye_cli` 仍保留离线记录/验证能力；正式目标为独立于焊枪 TCP 的 `T_Tool0_camera`。
+2026-10-20 判定原则修正：本机官方 Mech-Eye SDK 示例先以 `testRecognition` 预览，再用 `addPoseAndDetect` 的 `ErrorStatus::isOK()` 决定是否增加姿态计数。项目 OpenCV 圆点/留白检查曾分别造成假阴性和超出 SDK 判定范围，现只保存为**诊断信息**，不阻止 SDK 采样。`v` 的状态只按 SDK `testRecognition` 报告；Enter 在机器人静止检查后再次调用 SDK 识别，再调用 `addPoseAndDetect`。SDK 拒绝时记录失败尝试、不增加计数，并允许调整姿态重试；SDK 成功且图片、机器人状态可靠才计数。官方 README 仍建议操作者检查标定板完整可见及曝光；SDK 返回成功不代替人工判断。预检图与 SDK add 图是不同曝光帧。`sample_XXX` 是**尝试编号**。
 
-离线检查：`ros2 run autoweld_calibration handeye_manual --dry-run`；只读查看历史姿态参考：`ros2 run autoweld_calibration handeye_manual --list-poses`。未来获当次许可并关闭其他相机连接程序后，运行 `ros2 run autoweld_calibration handeye_manual`。它自动创建 `~/pointdata/calibration/handeye_<timestamp>_<随机号>/`，不接受旧目录续跑。Enter 采样、`v` 查看本次记录、`k` 查看覆盖提示、`c` 加 `YES` 显式求解、`q` 退出。历史参考位于 `~/pointdata/calibration/pose_library/`，只保存关节角、Tool0、参考识别图等数据；它**不自动回放**，且旧板位置下的可见性和安全性不保证。
+会话 `handeye_20261020_190341_212248_67a7bcc5` 第 4 组：保存的 raw 与 SDK 图均显示 20 个圆点中心在画面内，SDK 返回成功；板实体下缘不在图内。保存证据不能证明 SDK 错误接受了“缺圆点”的图，也不能排除操作者现场看到的是另一帧。该组若不符合操作者要求，SDK 内部无法撤销，保留数据并新开会话，不得通过改文件伪装为未采样。
+
+`handeye_manual` 是人工引导入口。普通 Enter 采样不运动机器人。复现时先按 `h` 查看历史 session 和 pose，按 `s` 选定**上一次完整标定的 session_id**；它在本次运行中锁定且写入当前 `session.json`。按 `r` 只能复现该历史 session 中 SDK 成功录入的姿态，不能混用其他批次。复现检查历史 SDK 成功状态与识别图，再用当前关节状态经 MoveIt 规划，在**已有的 RViz** 显示轨迹，不另启动窗口；只有操作者逐次输入 `EXECUTE <pose_id>` 才向 `/execute_trajectory` 发送请求。复现速度/加速度比例默认 0.02，由独立 MoveIt 请求指定，**不继承 RViz 滑块**。它不请求控制权、不使能。到位后**不会自动录入旧样本**，仍需在当前标定板位置按 `v` 看视野、再按 Enter 采新图；失败可跳过，用新姿态补足。此回放路径只完成离线检查，尚未真机验证，不能把历史姿态当作现在安全、可见或碰撞无风险的保证。标定板在单次 session 中必须保持固定。
+
+离线检查：`ros2 run autoweld_calibration handeye_manual --dry-run`；只读查看历史姿态参考：`ros2 run autoweld_calibration handeye_manual --list-poses`。未来获当次许可并关闭其他相机连接程序后，运行 `ros2 run autoweld_calibration handeye_manual`。它自动创建 `~/pointdata/calibration/handeye_<timestamp>_<随机号>/`，不接受旧目录续跑。`v` 只拍 2D 并调用 `testRecognition`，把原始图、SDK识别图与检查结果存入 `previews/`，**不调用 addPoseAndDetect、不增加有效样本**。SDK识别成功不等于已人工确认20个圆点完整入镜及物理编号；操作者必须查看图片。Enter 才预检并尝试录入，失败可调整姿态重试；`l` 查看本次样本、`h` 查看历史姿态参考、`k` 查看覆盖提示、`c` 加 `YES` 显式求解、`q` 退出。历史参考位于 `~/pointdata/calibration/pose_library/`，只保存关节角、Tool0、参考识别图等数据；它**不自动回放**，且旧板位置下的可见性和安全性不保证。
 
 每次采样有两个关节/法兰位姿检查，并在 SDK 调用期间通过本机 DOBOT 驱动约 10 Hz 的 `/joint_states` 连续监测。读数丢失或检测到运动时失败；有限采样频率仍不能证明绝对零运动。`testRecognition` 失败发生在 SDK 录入前，可重试；若 `addPoseAndDetect` 已调用后状态错误、图像缺失或运动，则保存诊断并终止本次会话，**不能从文件撤销或恢复 SDK 内部样本**。成功样本保存独立 `sample.json`、原始 2D（与 SDK add 为不同调用）、预检和 SDK 识别图、原始/矩阵 Tool0、实际关节角、前后状态及相机参数。有效样本至少 15，默认建议 20；`k` 仅提示近重复和旋转轴覆盖，不以单一阈值自动宣称质量合格。结果只写 `candidate.yaml`，保留方向/精度未验证状态，不修改 `calibration.yaml` 的 `hand_eye.result`。独立验证仍使用既有20圆点3D工具及至少5个未参与求解姿态。
 

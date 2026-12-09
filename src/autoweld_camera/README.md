@@ -1,8 +1,18 @@
 # Mech-Eye 采集参数入口
 
+`handeye` profile 现默认同时输出 `raw/pointcloud.ply`（原始 XYZ，算法主输入）和 `raw/textured_pointcloud.ply`（SDK 将 2D 图像颜色附着到 3D 点后的纹理/彩色点云，便于论文记录）。纹理 PLY 文件较大，不能替代原始 PLY。修改源码 `config/mecheye_profiles.yaml` 后需重新构建，使安装副本同步。配置仅包含当前已接线、可校验的项目参数，不等于 Mech-Eye SDK 或 Welding 相机支持的全部参数。
+
+取景界面以 3D 为主：左侧较小 2D 图、右侧较大 3D 点云。启动窗口不连接或采集；每点击一次“拍一帧预览（SDK）”，才调用项目 C++ SDK 单次采集，按 YAML 中的 profile 应用运行时参数并读回，将 `raw/pointcloud.ply` 保存到 `~/pointdata/preview/preview_<唯一ID>/`，再从该绝对路径读取 PLY 抽样绘制。完整原始 PLY、2D、深度、纹理 PLY、实际参数快照和 manifest 按 profile 输出设置保存。预览目录由 AutoWeld 单独管理，成功采集后只清理带本项目标记的旧预览，最多保留最近 10 次；标定和正式任务目录不参与清理。该流程尚未真机验收。
+
+场景中白色小球表示 SDK 原始相机坐标系 `(0,0,0)`，红 X、绿 Y、蓝 Z 轴从原点伸出；角落小轴只显示方向。PLY 文件和 ROI 边界均为相机系毫米，画面绘制时内部转换为米，旋转视角不改变 ROI 数值。左键旋转、中键平移、滚轮缩放；可重置视角。开启 3D 裁剪后，每次工作台拍照都会用点击时的边界裁剪完整 XYZ PLY，同时保存 `raw/pointcloud.ply`、`roi_3d.yaml` 和 `process/roi_pointcloud.ply`。先拍照后调框可点击「导出当前帧的裁剪 PLY」，结果在 `~/pointdata/roi_exports/<采集目录名>/<导出时间>/`，包含点云、边界与原始路径。
+
 `camera_capture` 是单次 SDK 采集入口，`camera.launch.py`/`camera_node` 提供显式 ROS2 服务。launch 启动时不连接相机、不采集；每次 `/autoweld_camera/capture` 请求由独立进程单次连接、采集、断开。它是阶段性服务包装，**尚非常驻 SDK 连接**。CLI 与服务共用 `/tmp/autoweld_camera_sdk_<uid>.lock`，即使输出根目录不同也互斥；官方 Mech-Mind 节点不参与该锁，使用前须关闭。2026-10-13 两种入口均有成功的真实采集记录；可选纹理 PLY 尚未真机验证。
 
-profile 的 `outputs` 可选择 2D PNG、深度 TIFF、无纹理 PLY、纹理 PLY；参数快照和 manifest 强制保存以追溯。`ros_pointcloud2` 暂为预留项，设为 `true` 会明确拒绝，不会把 SDK 毫米点误发布为 ROS 米单位。`handeye` 当前使用 2D、深度、无纹理 PLY，900 ms 仍是 provisional；`welding_scan`、`debug` 尚未配置 UserSet/采集参数，选择时会报错，不借用 handeye 参数。SDK 工具仅应用 YAML 中非 null/TBD 的运行时参数并读回，**不调用永久保存 API**。数据来自一次 `capture2DAnd3D` 调用，保存调用开始/结束 UTC 时间；这里没有每幅 2D/3D 图各自的精确曝光时刻，不能称为严格同步。
+`camera_workbench` 是独立的 SDK PLY 取景工具，**不是焊缝提取入口**。不需要官方 Mech-Mind ROS2 节点，且不能与它或其他 SDK 采集进程同时占用相机。它复用 AutoWeld 的 `camera_capture` 与 C++ `camera_validation_once`，不是另一套相机连接代码。SDK 按项目 YAML 中的 IP 连接并核对型号、序列号、IP；每次拍照都按 profile 选择 UserSet、应用明确填写的参数、读回并保存实际快照，不调用设备持久化 API。2D 框选 ROI 单独保存至 `~/pointdata/roi_presets/`，状态是 `preview_only_mapping_unverified`；它**不能直接裁剪未组织 PLY**，必须先经 SDK 2D→深度映射验证。SDK 2.6.0 官方 `captureStereo2D` 不支持 Mech-Eye Welding，因此界面显示单路 2D 图，不伪造左右双目 RGB。
+
+工作台支持 `--offline <已有AutoWeld采集目录>`。`B` 将当前框重置到完整原始点云范围，`X/Y/Z` 选轴、`N/M` 选下界/上界，按住减/增按钮可连续调节。`T` 临时开关本窗口裁剪。`K` 保存版本并设为当前相机序列号与 profile 的默认 3D 框；工作台重新启动、CLI 和服务下次拍照都会从输出根目录的 `roi_presets/defaults/` 读取对应默认框。旧版本请用「载入已有3D裁剪框」选定后按 K。CLI 可用 `--roi <路径>` 覆盖或 `--no-roi` 跳过默认框。
+
+profile 的 `outputs` 可选择 2D PNG、深度 TIFF、无纹理 PLY、纹理 PLY；参数快照和 manifest 强制保存以追溯。`ros_pointcloud2` 暂为预留项，设为 `true` 会明确拒绝，不会把 SDK 毫米点误发布为 ROS 米单位。`handeye` 当前输出 2D、深度、无纹理及纹理 PLY，900 ms 仍是 provisional；`welding_scan`、`debug` 尚未配置 UserSet/采集参数，选择时会报错，不借用 handeye 参数。SDK 工具仅应用 YAML 中非 null/TBD 的运行时参数并读回，**不调用永久保存 API**。数据来自一次 `capture2DAnd3D` 调用，保存调用开始/结束 UTC 时间；这里没有每幅 2D/3D 图各自的精确曝光时刻，不能称为严格同步。
 
 `config/mecheye_profiles.yaml` 是项目唯一人工维护的相机运行参数配置；几何/物理标定只放在 `autoweld_calibration/config/calibration.yaml`。三个 profile 是 `handeye`、`welding_scan`、`debug`。`handeye` 指向指定 Welding 相机、`calib` UserSet、2D `Timed` 900 ms；该曝光仅在 2026-10-07 当时环境验证过 CGB-020 识别，状态为 `provisional`。Welding 投影编码 `Fast/Accurate/Reflective` 及 Reflective 下的 `Faster/MoreComplete` 已作为可选字段接入；默认均为 null，不写设备，具体工件效果须实机比较。`welding_scan` 和 `debug` 当前参数均为 `null`/TBD，**不得视作已配置好的采集 profile**。
 
